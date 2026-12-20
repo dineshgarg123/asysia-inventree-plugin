@@ -1,0 +1,1 @@
+"""Optional InvenTree plugin package."""

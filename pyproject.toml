@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asysia-inventree-plugin"
+version = "0.1.0.dev0"
+description = "Read-only conventional inventory predictions for InvenTree"
+requires-python = ">=3.10"
+
+[project.entry-points.inventree_plugins]
+asysia_inventory = "asysia_inventree_plugin.asysia:AsysiaPlugin"
+
+[tool.setuptools]
+packages = ["asysia_inventory", "asysia_inventree_plugin"]
+package-dir = {asysia_inventree_plugin = "optional_plugin"}

@@ -1,0 +1,10 @@
+**
+!pyproject.toml
+!asysia_inventory/
+!asysia_inventory/*.py
+!optional_plugin/
+!optional_plugin/*.py
+!integration_test/
+!integration_test/*.py
+integration_test/.env*
+**/__pycache__

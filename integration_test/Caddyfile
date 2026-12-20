@@ -1,0 +1,17 @@
+:80 {
+    handle_path /static/* {
+        root * /srv/inventree/static
+        file_server
+    }
+    handle_path /media/* {
+        root * /srv/inventree/media
+        forward_auth web:8000 {
+            uri /auth/
+        }
+        header Content-Disposition attachment
+        file_server
+    }
+    handle {
+        reverse_proxy web:8000
+    }
+}
