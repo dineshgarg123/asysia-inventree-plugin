@@ -225,3 +225,96 @@ To restore the original web image configuration after approval, use the same she
 "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate web
 "${compose[@]}" ps web
 ```
+
+## Step 4.31 — Diagnose an authorized prediction 503
+
+The following procedure is for the existing Step 4.07 synthetic deployment only, after separate approval. It recreates web twice if rolled back. Keep the existing checkout and image unchanged during the check. Stop if the deployment uses a different project, image, lead mode or additional overrides. Do not use the setup scripts, verify.py, apply-336 or any credential-creation command.
+
+### Trace the failure
+
+The admin request enters Prediction._snapshot, then fixture_wsgi.scenario. Both part 2 and part 5 take the historical branch if neither is the legacy part. Project, PostgreSQL, autocommit and nesting checks precede the fresh repeatable-read, read-only transaction. Its first commands set the transaction characteristics and check database identity. The grant then looks up the requested marked fixture. A 404 for part 2 with the same admin makes a persistent transaction or database guard failure less likely. Nested transactions and disabled autocommit deny access with 404. SQL errors and an identity guard exception can yield 503.
+
+Only the matched part proceeds to the lead and location checks. The provider factory verifies grant identity and constructs a user-bound local GET client. Audit reads resolve the internal DRF routes and check stored timestamps against the serializer. The extractor reads allocations, checks linkage and validates the series. Invalid planning values or history normally give 422. Scope denial gives 404. Successful extraction produces an AuthorizedSnapshot containing a PartSnapshot. The plugin checks both exact classes before prediction.
+
+| Response detail | Server-side check |
+|---|---|
+| Inventory source unavailable | Inspect the adapter exception. Reversed rows from either endpoint reproduce 503 offline. Check ascending PK support, counts and unchanged next-link filters. An allocation failure includes _completed_allocations in its traceback. Never sort away or ignore a failed completeness check. |
+| Snapshot provider unavailable | Look for a missing callable or an unexpected exception. Check SQL, fixture guard, location lookup, incompatible PartSnapshot constructor, DRF imports and resolution, internal GET status, throttle exhaustion or timestamp lookup. The fixture wraps non-200 internal responses in RuntimeError. |
+| Invalid snapshot provider response | Check module origins and class identity for both packages. Identically named classes from separate module loads can fail exact type checks. |
+| Inventory source authentication failed | Check the source AuthenticationError and identity binding. Keep permissions unchanged. |
+
+### Controlled diagnostic deployment
+
+From the repository root in Bash, confirm the approved local Docker context and the exact running Step 4.07 web service. Inspect the displayed mounts before proceeding. The original overlay does not include optional_plugin. The diagnostic overlay mounts it under the installed entry point's import name on the image's existing /opt/checks Python path.
+
+```bash
+set -euo pipefail
+test "$(git branch --show-current)" = beta/merge
+test -z "$(git status --porcelain)"
+test -z "${DOCKER_HOST:-}"
+docker context inspect --format '{{.Endpoints.docker.Host}}' | grep -E '^unix://'
+cd integration_test
+test -f .env
+project=asysia-inventree-test
+base=(docker compose -p "$project" -f compose.yaml -f compose.336-test.yaml)
+diag=("${base[@]}" -f compose.431-diagnostics.yaml)
+web=$("${base[@]}" ps -q web)
+test -n "$web"
+test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$web")" = "$project"
+test "$(docker inspect -f '{{.Config.Image}}' "$web")" = asysia-inventree-test-local:1.7.7
+test "$(docker inspect -f '{{.Image}}' "$web")" = "$(docker image inspect -f '{{.Id}}' asysia-inventree-test-local:1.7.7)"
+docker inspect -f '{{range .Mounts}}{{println .Source .Destination .RW}}{{end}}' "$web"
+"${base[@]}" exec -T web python -B -c 'import os,sys; e=os.environ; sys.exit(0 if e.get("ASYSIA_FIXTURE_PROJECT")=="asysia-inventree-test" and e.get("ASYSIA_336_TEST_LEAD_DAYS")=="2" and "ASYSIA_336_VERIFIED_LEAD_DAYS" not in e else 1)'
+"${diag[@]}" config --quiet
+```
+
+Continue in the same shell after confirming the mounts. Stop if the import paths differ from the expected read-only mounts.
+
+```bash
+"${diag[@]}" up -d --no-deps --no-build --pull never --force-recreate web
+"${diag[@]}" ps web
+"${diag[@]}" exec -T web python -B - <<'PY'
+from importlib.util import find_spec
+from pathlib import Path
+for module in ('asysia_inventree_plugin.asysia', 'asysia_inventory.inventree_adapter',
+               'fixture_wsgi', 'history_provider', 'demand_fixture'):
+    path = Path(find_spec(module).origin).resolve()
+    print(module, path)
+    if path != Path('/opt/checks', *module.split('.')).with_suffix('.py'):
+        raise SystemExit('Unexpected module origin')
+PY
+```
+
+Wait for web readiness. Use the already authorized isolated admin token at the private terminal prompt. The probe makes one GET to the loopback proxy without redirects. Keep traceback output local. Backend exception messages can contain sensitive data. Redact any excerpt before sharing.
+
+```bash
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+python3 -B - <<'PY'
+from getpass import getpass
+from http.client import HTTPConnection
+import json
+token = getpass('Existing isolated admin token: ')
+if not token:
+    raise SystemExit('Existing token required')
+conn = HTTPConnection('127.0.0.1', 18419, timeout=30)
+try:
+    conn.request('GET', '/plugin/asysia-inventory/parts/5/prediction/',
+                 headers={'Authorization': 'Token ' + token, 'Accept': 'application/json'})
+    response = conn.getresponse()
+    print('HTTP', response.status)
+    if response.status == 503 and 'application/json' in response.getheader('Content-Type', ''):
+        print(json.loads(response.read()).get('detail'))
+finally:
+    conn.close()
+PY
+"${diag[@]}" logs --since "$since" --no-color web
+```
+
+If no log appears, check the host logging destination for asysia_inventree_plugin.asysia at ERROR level and confirm that the request reached this web instance. Keep DEBUG disabled. A 200 warrants the full Step 4.07 GET-only verification before declaring recovery.
+
+After approval, return to the original synthetic configuration in the same shell. This removes only the diagnostic override.
+
+```bash
+"${base[@]}" up -d --no-deps --no-build --pull never --force-recreate web
+"${base[@]}" ps web
+```

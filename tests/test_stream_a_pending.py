@@ -77,11 +77,18 @@ class PredictionContracts(PluginFixture, unittest.TestCase):
         grant = provider.return_value
         for bad in (grant.snapshot, {}, replace(grant, snapshot=object())):
             provider.return_value = bad
-            self.assertEqual(self.call().status_code, 503)
+            with self.assertLogs(self.module.__name__, 'ERROR') as logs:
+                response = self.call()
+            self.assertEqual(response.status_code, 503)
+            self.assertEqual(response.data, {'detail': 'Invalid snapshot provider response'})
+            self.assertIn('snapshot contract mismatch', logs.output[0])
+            self.assertNotIn('on_hand', logs.output[0])
         for field in ('historical_daily_demand', 'scheduled_horizon', 'as_of', 'on_hand'):
             provider.return_value = replace(grant, snapshot=replace(grant.snapshot, **{field: object()}))
             self.assertEqual(self.call().status_code, 422)
         provider.side_effect = RuntimeError('private')
-        result = self.call()
+        with self.assertLogs(self.module.__name__, 'ERROR') as logs:
+            result = self.call()
+        self.assertIs(logs.records[0].exc_info[0], RuntimeError)
         self.assertEqual(result.status_code, 503)
         self.assertNotIn('private', str(result.data))

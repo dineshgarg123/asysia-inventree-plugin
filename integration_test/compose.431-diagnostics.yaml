@@ -1,0 +1,5 @@
+# Layer over compose.yaml and compose.336-test.yaml on the isolated web service.
+services:
+  web:
+    volumes:
+      - ../optional_plugin:/opt/checks/asysia_inventree_plugin:ro

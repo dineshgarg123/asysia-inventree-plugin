@@ -215,7 +215,9 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
             self.assertEqual(self.call().status_code, 404)
         self.cursor.execute.assert_not_called()
         self.cursor.fetchone.return_value = ('other', 'asysia_test')
-        self.assertEqual(self.call().status_code, 503)
+        with self.assertLogs(self.module.__name__, 'ERROR') as logs:
+            self.assertEqual(self.call().status_code, 503)
+        self.assertIn('Wrong database or project', logs.output[0])
         self.cursor.fetchone.return_value = ('asysia_test', 'asysia_test')
         self.locations[fixture.SECOND] = 9
         self.assertEqual(self.call().status_code, 404)
@@ -223,6 +225,38 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
         self.balances[10] = 19
         self.assertEqual(self.call().status_code, 422)
         self.factory.get.assert_not_called()
+
+    def test_unordered_source_logs_traceback_and_retains_pagination_checks(self):
+        self.enable_synthetic()
+        for rows, stage in ((self.events, '_iter_part_audit'),
+                            (self.allocations, '_completed_allocations')):
+            with self.subTest(stage=stage):
+                rows.reverse()
+                with self.assertLogs(self.module.__name__, 'ERROR') as logs:
+                    response = self.call()
+                rows.reverse()
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.data, {'detail': 'Inventory source unavailable'})
+                self.assertEqual(len(logs.records), 1)
+                self.assertIsNotNone(logs.records[0].exc_info)
+                self.assertIn('Missing, duplicate or unordered identity', logs.output[0])
+                self.assertIn('Traceback', logs.output[0])
+                self.assertEqual('_completed_allocations' in logs.output[0],
+                                 stage == '_completed_allocations')
+
+    def test_unexpected_failures_log_once_without_exposing_backend_details(self):
+        for operation in (self.cursor.execute, self.part.stock_entries, self.factory.get,
+                          self.audit.objects.values_list.return_value.get):
+            with self.subTest(operation=operation), patch.object(
+                    operation, 'side_effect', RuntimeError('private backend detail')):
+                with self.assertLogs(self.module.__name__, 'ERROR') as logs:
+                    response = self.call()
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.data, {'detail': 'Snapshot provider unavailable'})
+                self.assertEqual(len(logs.records), 1)
+                self.assertIs(logs.records[0].exc_info[0], RuntimeError)
+                self.assertIn('Traceback', logs.output[0])
+                self.assertNotIn(self.user.username, logs.output[0])
 
     def test_source_drift_never_substitutes_expected_history(self):
         self.events[0]['changes']['location'] = [999, None]

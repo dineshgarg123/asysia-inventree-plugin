@@ -1,5 +1,6 @@
 """Optional host-only scaffold. Requires InvenTree, Django and DRF."""
 from dataclasses import asdict
+import logging
 
 from django.conf import settings
 from django.urls import path
@@ -14,6 +15,9 @@ from asysia_inventory.inventree_adapter import (
     _valid_id, valid_locations,
 )
 from asysia_inventory.predictive import EmpiricalSafetyStockEngine
+
+
+logger = logging.getLogger(__name__)
 
 
 class Prediction(APIView):
@@ -36,6 +40,7 @@ class Prediction(APIView):
             return None, Response(status=404)
         provider = getattr(settings, 'ASYSIA_AUTHORIZED_SNAPSHOT', None)
         if not callable(provider):
+            logger.error('ASYSIA snapshot provider missing or not callable')
             return None, Response({'detail': 'Snapshot provider unavailable'}, status=503)
         try:
             grant = provider(user, part_id)
@@ -44,17 +49,24 @@ class Prediction(APIView):
         except HistoryUnavailable:
             return None, Response({'detail': 'Demand history unavailable'}, status=422)
         except AuthenticationError:
+            logger.exception('ASYSIA inventory source authentication failed')
             return None, Response({'detail': 'Inventory source authentication failed'}, status=503)
         except InvenTreeError:
+            logger.exception('ASYSIA inventory source read failed')
             return None, Response({'detail': 'Inventory source unavailable'}, status=503)
         except (ValueError, OverflowError):
             return None, Response({'detail': 'Invalid planning inputs'}, status=422)
         except Exception:
-            # Host callbacks may fail with arbitrary backend-specific exceptions.
+            # Keep request objects, credentials and snapshot contents out of the message.
+            logger.exception('ASYSIA unexpected snapshot provider failure')
             return None, Response({'detail': 'Snapshot provider unavailable'}, status=503)
         if grant is None:
             return None, Response(status=404)
         if type(grant) is not AuthorizedSnapshot or type(grant.snapshot) is not PartSnapshot:
+            logger.error('ASYSIA snapshot contract mismatch: expected AuthorizedSnapshot and '
+                         'PartSnapshot, got %s and %s', type(grant).__qualname__,
+                         type(grant.snapshot).__qualname__ if type(grant) is AuthorizedSnapshot
+                         else 'unchecked')
             return None, Response({'detail': 'Invalid snapshot provider response'}, status=503)
         snapshot = grant.snapshot
         if (grant.user is not user or not valid_locations(grant.locations)
