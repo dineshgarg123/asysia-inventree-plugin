@@ -1,6 +1,7 @@
 """Offline Gunicorn provider through the real history, pagination and plugin code."""
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
+from functools import wraps
 import os
 from pathlib import Path
 import runpy
@@ -51,6 +52,23 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
         self.factory = Mock()
         self.factory.get.side_effect = lambda path, **kwargs: SimpleNamespace(path=path)
         self.dispatches = []
+        self.orderings = []
+        self.page_size = 100
+        self.reverse_serialized = None
+        case = self
+
+        class FixtureList:
+            @classmethod
+            def as_view(cls, **kwargs):
+                case.assertEqual(kwargs, {'scope': 'fixture'})
+                return lambda request: case.dispatch(request, cls())
+
+            def paginate_queryset(self, queryset):
+                return queryset.rows
+
+        self.view = FixtureList.as_view(scope='fixture')
+        self.view.cls = FixtureList
+        self.view.initkwargs = {'scope': 'fixture'}
         modules = {
             'InvenTree.wsgi': SimpleNamespace(application=object()),
             'django.conf': SimpleNamespace(settings=self.settings),
@@ -62,7 +80,7 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
             'audit.models': SimpleNamespace(AuditLogEntry=self.audit),
             'audit.serializers': SimpleNamespace(AuditLogEntrySerializer=serializer),
             'django.urls': SimpleNamespace(resolve=lambda path: SimpleNamespace(
-                func=self.dispatch, args=(), kwargs={})),
+                func=self.view, args=(), kwargs={})),
             'rest_framework.test': SimpleNamespace(
                 APIRequestFactory=lambda: self.factory,
                 force_authenticate=lambda request, user: setattr(request, 'user', user)),
@@ -89,7 +107,7 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
         return [SimpleNamespace(location_id=location.pk, part_id=4,
                                 quantity=self.balances[location.pk])]
 
-    def dispatch(self, request):
+    def dispatch(self, request, view):
         self.assertIs(request.user, self.user)
         url = urlsplit(request.path)
         self.dispatches.append(url.path)
@@ -102,7 +120,22 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
             self.assertEqual(url.path, '/api/order/so-allocation/')
             self.assertEqual(query['part'], ['4'])
             rows = self.allocations
-        return drf_reply(200, data=dict(results=rows, count=len(rows), next=None))
+        # Emulate a host filter backend that ignores ordering=pk and keeps its
+        # default order. Only an explicit queryset order changes the page cut.
+        def order_by(field):
+            self.orderings.append((url.path, field))
+            return SimpleNamespace(rows=sorted(rows, key=lambda row: row[field]))
+
+        ordered = view.paginate_queryset(SimpleNamespace(rows=rows, order_by=order_by))
+        start = int(query['offset'][0])
+        end = start + self.page_size
+        page = ordered[start:end]
+        if self.reverse_serialized is rows:
+            page = list(reversed(page))
+        following = None
+        if end < len(ordered):
+            following = '?' + url.query.replace(f'offset={start}', f'offset={end}')
+        return drf_reply(200, data=dict(results=page, count=len(ordered), next=following))
 
     def test_scoped_verified_history_and_read_only_projection(self):
         grant = self.provider(self.user, 4)
@@ -226,20 +259,52 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
         self.assertEqual(self.call().status_code, 422)
         self.factory.get.assert_not_called()
 
+    def test_default_descending_query_is_ordered_before_each_page_cut(self):
+        self.enable_synthetic()
+        self.page_size = 1
+        self.events.reverse()
+        self.allocations.reverse()
+        result = self.call()
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data['historical_daily_demand'], [0] * 28 + [15, 10])
+        self.assertEqual(sum(result.data['historical_daily_demand']), 25)
+        self.assertEqual(self.orderings, [('/api/audit/', 'pk')] * 2
+                         + [('/api/order/so-allocation/', 'pk')] * 2)
+        lookups = self.audit.objects.values_list.return_value.get.call_args_list
+        self.assertEqual([c.kwargs['pk'] for c in lookups], [1, 2])
+
+    def test_extra_url_permission_wrapper_cannot_be_dropped(self):
+        @wraps(self.view)
+        def restricted(request):
+            return drf_reply(403)
+
+        self.view = restricted
+        with self.assertLogs(self.module.__name__, 'ERROR') as logs:
+            self.assertEqual(self.call().status_code, 503)
+        self.assertIn('Unexpected fixture route wrapper', logs.output[0])
+        self.assertEqual(self.dispatches, [])
+
+    def test_duplicate_audit_pk_across_pages_still_fails(self):
+        self.page_size = 1
+        self.events[1]['pk'] = self.events[0]['pk']
+        with self.assertLogs(self.module.__name__, 'ERROR') as logs:
+            self.assertEqual(self.call().status_code, 503)
+        self.assertIn('duplicate identity', logs.output[0])
+        self.assertEqual(self.dispatches, ['/api/audit/'] * 2)
+
     def test_unordered_source_logs_traceback_and_retains_pagination_checks(self):
         self.enable_synthetic()
         for rows, stage in ((self.events, '_iter_part_audit'),
                             (self.allocations, '_completed_allocations')):
             with self.subTest(stage=stage):
-                rows.reverse()
+                self.reverse_serialized = rows
                 with self.assertLogs(self.module.__name__, 'ERROR') as logs:
                     response = self.call()
-                rows.reverse()
                 self.assertEqual(response.status_code, 503)
                 self.assertEqual(response.data, {'detail': 'Inventory source unavailable'})
                 self.assertEqual(len(logs.records), 1)
                 self.assertIsNotNone(logs.records[0].exc_info)
-                self.assertIn('Missing, duplicate or unordered identity', logs.output[0])
+                self.assertIn('unordered identity', logs.output[0])
                 self.assertIn('Traceback', logs.output[0])
                 self.assertEqual('_completed_allocations' in logs.output[0],
                                  stage == '_completed_allocations')

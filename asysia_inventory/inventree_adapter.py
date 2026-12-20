@@ -64,6 +64,14 @@ def _valid_id(value):
     return type(value) is int and value > 0
 
 
+def _record_pk(row):
+    if not isinstance(row, dict) or 'pk' not in row:
+        raise InvenTreeError('Missing record identity')
+    if not _valid_id(row['pk']):
+        raise InvenTreeError('Invalid record identity')
+    return row['pk']
+
+
 def _snapshot(row, expected_id=None):
     if not isinstance(row, dict) or not _valid_id(row.get('pk')):
         raise InvenTreeError('Missing or invalid part ID')
@@ -192,10 +200,12 @@ class InvenTreeRESTSource:
             if not isinstance(rows, list) or len(rows) > 100:
                 raise InvenTreeError('Invalid results')
             for row in rows:
-                if (not isinstance(row, dict) or not _valid_id(row.get('pk'))
-                        or row['pk'] <= last_pk):
-                    raise InvenTreeError('Missing, duplicate or unordered identity')
-                last_pk = row['pk']
+                pk = _record_pk(row)
+                if pk == last_pk:
+                    raise InvenTreeError('Pagination returned a duplicate identity')
+                if pk < last_pk:
+                    raise InvenTreeError('Pagination returned an unordered identity')
+                last_pk = pk
             offset += len(rows)
             if total is not None and (offset > total or (following is None) != (offset == total)):
                 raise InvenTreeError('Incomplete pagination')

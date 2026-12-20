@@ -150,13 +150,15 @@ def check_series(client, part_id, anchor, main_id, second_id, void_pk):
 
 def precise_audit_page(page, part_id, lookup, render, reported):
     """Recover precision only for stock events already returned by the authorized API."""
+    from asysia_inventory.inventree_adapter import _record_pk
+
     results = []
     for row in page['results']:
+        pk = _record_pk(row)
         if row.get('model_type') == 'stock.stockitem':
             require(row.get('parent_model_type') == 'part.part'
                     and str(row.get('parent_object_pk')) == str(part_id),
                     'Unexpected audit parent')
-            pk = row['pk']
             raw = row.get('timestamp')
             stamp = lookup(pk, row['object_pk'], part_id)
             require(isinstance(stamp, datetime) and stamp.utcoffset() is not None
@@ -231,6 +233,28 @@ def fixture_client(reads, admin, normalize):
     return LocalReadClient('https://127.0.0.1:18419', 'unused')
 
 
+def _ordered_fixture_view(callback):
+    """Keep the resolved DRF list view and force a total order before SQL slicing."""
+    class OrderedFixtureList(callback.cls):
+        def paginate_queryset(self, queryset):
+            # The host may ignore ordering=pk. Use the already filtered queryset,
+            # retaining permissions, part/date filters, annotations and serializer.
+            return super().paginate_queryset(queryset.order_by('pk'))
+
+    options = dict(callback.initkwargs)
+    args = (dict(callback.actions),) if hasattr(callback, 'actions') else ()
+    ordered = OrderedFixtureList.as_view(*args, **options)
+    # A URL-level decorator may enforce additional access checks. Never replace
+    # a resolved callback if as_view() did not reproduce its wrapper chain.
+    original, candidate = callback, ordered
+    while original is not None and candidate is not None:
+        require(original.__code__ is candidate.__code__, 'Unexpected fixture route wrapper')
+        original = getattr(original, '__wrapped__', None)
+        candidate = getattr(candidate, '__wrapped__', None)
+    require(original is candidate, 'Unexpected fixture route wrapper')
+    return ordered
+
+
 def api_reads(part_id, admin, *, report=False):
     """One local GET client bound to the calling fixture identity and part."""
 
@@ -252,8 +276,11 @@ def api_reads(part_id, admin, *, report=False):
         request = factory.get(path, secure=True, HTTP_HOST='127.0.0.1:18419')
         if user is not None:
             force_authenticate(request, user=user)
-        match = resolve(urlsplit(path).path)
-        return match.func(request, *match.args, **match.kwargs)
+        endpoint = urlsplit(path).path
+        require(endpoint in ('/api/audit/', '/api/order/so-allocation/'), 'Unexpected route')
+        match = resolve(endpoint)
+        view = _ordered_fixture_view(match.func)
+        return view(request, *match.args, **match.kwargs)
 
     reads = FixtureReads(get)
     client = fixture_client(reads, admin, lambda page: precise_audit_page(

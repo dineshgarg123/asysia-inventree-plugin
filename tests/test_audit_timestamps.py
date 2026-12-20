@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 from asysia_inventory.history import HistoryUnavailable, _instant
+from asysia_inventory.inventree_adapter import InvenTreeError
 from integration_test import demand_fixture as fixture
 
 
@@ -63,6 +64,16 @@ class AuditTimeTests(TestCase):
                 fixture.precise_audit_page(
                     {'results': [self.row()]}, 7, Mock(return_value=stamp),
                     lambda dt: dt.strftime('%Y-%m-%d %H:%M'), set())
+
+    def test_missing_and_invalid_ids_fail_before_timestamp_lookup(self):
+        lookup = Mock()
+        missing = self.row()
+        del missing['pk']
+        for row, reason in ((missing, 'Missing'), (self.row(True), 'Invalid'),
+                            (self.row('14'), 'Invalid'), (self.row(0), 'Invalid')):
+            with self.subTest(row=row), self.assertRaisesRegex(InvenTreeError, reason):
+                fixture.precise_audit_page({'results': [row]}, 7, lookup, Mock(), set())
+        lookup.assert_not_called()
 
     def test_wrong_parent_blocked_before_lookup(self):
         lookup = Mock()

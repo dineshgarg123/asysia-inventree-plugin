@@ -318,3 +318,64 @@ After approval, return to the original synthetic configuration in the same shell
 "${base[@]}" up -d --no-deps --no-build --pull never --force-recreate web
 "${base[@]}" ps web
 ```
+
+## Step 4.36 — Historical audit identity and ordering
+
+The previous fixture passed the host's serialized order through unchanged. Requesting `ordering=pk` alone did not guarantee ascending rows. The strict scan compares each key to the preceding key across page boundaries. The old exception at history.py line 169 identifies the audit scan, but cannot distinguish malformed keys, duplicates and descending keys. An offline reproduction with valid descending keys on separate pages produced that traceback before the fix.
+
+The local read adapter derives a request-local list view from the resolved DRF class and preserves its initialization options and action mapping. It applies `order_by('pk')` to the filtered queryset before the host paginator slices it. This applies to both audit and allocation reads. There is no per-page sorting, renumbering or deduplication. Unexpected route wrappers fail closed. The external REST adapter still requires strictly increasing positive integer IDs. Timestamp reconstruction checks identity before the database lookup. The history layer still uses event time and shipment business dates.
+
+### Controlled verification on the existing Step 4.31 instance
+
+After separate approval, run the Step 4.31 preflight from this clean checkout in Bash. Use the same terminal in integration_test with the base and diag arrays defined. Confirm that the diagnostic overlay is already active and the image and read-only mounts match. Stop on any discrepancy. These instructions assume the synthetic two-day configuration and the previously recorded part ID 5.
+
+To classify the original host order before recreating web, make one GET with the existing isolated admin token. Enter the independently recorded creation date D. This uses the same audit filters, padded UTC window and part as the fixture. The probe prints classifications only. A single complete page can confirm the original host ordering for this request. A partial page or a different result cannot establish what the earlier WSGI request saw.
+
+```bash
+python3 -B - <<'PY'
+from datetime import date, timedelta
+from getpass import getpass
+from http.client import HTTPConnection
+import json
+from urllib.parse import urlencode
+
+anchor = date.fromisoformat(getpass('Part 5 creation date (YYYY-MM-DD): '))
+token = getpass('Existing isolated admin token: ')
+if not token:
+    raise SystemExit('Existing token required')
+params = dict(limit=100, offset=0, model_type='part.part', model_id=5,
+              include_children='true', min_date=anchor - timedelta(days=32),
+              max_date=anchor + timedelta(days=1), ordering='pk')
+conn = HTTPConnection('127.0.0.1', 18419, timeout=30)
+try:
+    conn.request('GET', '/api/audit/?' + urlencode(params),
+                 headers={'Authorization': 'Token ' + token, 'Accept': 'application/json'})
+    response = conn.getresponse()
+    if response.status != 200:
+        raise SystemExit(f'Unexpected HTTP {response.status}')
+    page = json.loads(response.read())
+finally:
+    conn.close()
+keys = [row.get('pk') for row in page['results']]
+if not keys or page['next'] is not None or len(keys) != page['count']:
+    raise SystemExit('No complete single-page evidence')
+if any(type(key) is not int or key <= 0 for key in keys):
+    raise SystemExit('Missing or invalid identity. Stop and investigate.')
+if len(set(keys)) != len(keys):
+    raise SystemExit('Duplicate identity. Stop and investigate.')
+print('Descending step detected' if keys != sorted(keys) else 'Already ascending')
+PY
+```
+
+The fixture and core package are already mounted read-only. Recreate only web to refresh the Python process and file mounts. Do not rebuild, reseed or run verify.py.
+
+```bash
+"${diag[@]}" config --quiet
+"${diag[@]}" up -d --no-deps --no-build --pull never --force-recreate web
+"${diag[@]}" ps web
+"${diag[@]}" exec -T web python -B -c 'from demand_fixture import _ordered_fixture_view; from asysia_inventory.inventree_adapter import _record_pk'
+export ASYSIA_336_TEST_LEAD_DAYS=2
+unset ASYSIA_336_VERIFIED_LEAD_DAYS
+```
+
+Wait for web readiness and run the Step 4.07 authenticated GET-only verifier using part 5 and denied assembly 2. Require 401 anonymous, 403 restricted, 404 out of scope and 200 on both authorized routes. Expect 120 on hand, 28 zero days then 15 and 10, gross 25, safety stocks 8 and 14, balances 119.166667 and 118.333333, no stockout and the synthetic disclosure. Confirm unchanged location and order evidence. On failure stop and inspect the Step 4.31 redacted diagnostics locally. A missing, invalid, duplicate or unordered key must still block the response. Do not disable the wrapper or pagination checks.
