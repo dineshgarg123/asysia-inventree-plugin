@@ -174,6 +174,15 @@ def _safety_stock(prediction, expected, as_of, part_id, lead, history_days, leve
     return stock
 
 
+def _rms(errors):
+    if not errors:
+        return None
+    scale = max(map(abs, errors))
+    if not scale:
+        return 0.0
+    return scale * sqrt(mean((e / scale) ** 2 for e in errors))
+
+
 def _summarize(periods, total_origins, part_id, level, lead, history_days):
     comparable = tuple(p for p in periods if p.predictive_safety_stock is not None)
     baseline_errors = tuple(p.baseline_forecast - p.actual_lead_time_demand for p in comparable)
@@ -194,10 +203,8 @@ def _summarize(periods, total_origins, part_id, level, lead, history_days):
         predictive_mean_absolute_error=_average([abs(e) for e in predictive_errors]),
         baseline_mean_error=_average(baseline_errors),
         predictive_mean_error=_average(predictive_errors),
-        baseline_root_mean_square_error=(sqrt(_average([e * e for e in baseline_errors]))
-                                         if count else None),
-        predictive_root_mean_square_error=(sqrt(_average([e * e for e in predictive_errors]))
-                                           if count else None),
+        baseline_root_mean_square_error=_rms(baseline_errors),
+        predictive_root_mean_square_error=_rms(predictive_errors),
         baseline_stockout_rate=(baseline_stockouts / count if count else None),
         predictive_stockout_rate=(predictive_stockouts / count if count else None),
         baseline_service_level_attainment=(1 - baseline_stockouts / count if count else None),
@@ -275,6 +282,8 @@ def synthetic_dataset(kind: str, *, days: int, start: date = date(2025, 1, 1),
         raise ValueError('A dataset start date is required')
     if type(seed) is not int:
         raise ValueError('Seed must be an integer')
+    if days - 1 > (date.max - start).days:
+        raise ValueError('Dataset exceeds supported dates')
     rng = Random(seed)
     values = []
     if kind == 'zero':

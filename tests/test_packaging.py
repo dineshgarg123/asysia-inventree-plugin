@@ -118,6 +118,7 @@ class PackagingTests(unittest.TestCase):
     def test_source_archive(self):
         self.assertIn('README.md', self.sdist_names)
         self.assertIn('pyproject.toml', self.sdist_names)
+        self.assertIn('constraints-build.txt', self.sdist_names)
         self.assertIn('MANIFEST.in', self.sdist_names)
         self.assertIn('optional_plugin/asysia.py', self.sdist_names)
         self.assertIn('asysia_inventory/baseline.py', self.sdist_names)

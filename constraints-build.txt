@@ -1,0 +1,3 @@
+# Offline build toolchain used with CPython 3.12.3 and no build isolation.
+setuptools==68.1.2
+wheel==0.42.0

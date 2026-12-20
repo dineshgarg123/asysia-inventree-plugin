@@ -45,6 +45,14 @@ class SimulationTests(TestCase):
         with self.assertRaises(ValueError):
             supplier_scenario('stable', max_orders=5, seed='1')
 
+    def test_invalid_supplier_leads_and_receipt_overflow(self):
+        for lead in (False, 0, -1, 1.5, 10**20):
+            with self.assertRaises(ValueError):
+                SupplierScenario('explicit', (lead,), 1, ())
+        with self.assertRaisesRegex(ValueError, 'Receipt date'):
+            simulate(supplier=self.stable(base_lead=30), policy=ConventionalPolicy(),
+                     **self.common(start=date.max - timedelta(days=59)))
+
     def test_steady_stable_lead_regression(self):
         results = compare_policies(
             policies=(ConventionalPolicy(), PredictivePolicy(), OptimizedPolicy(2)),

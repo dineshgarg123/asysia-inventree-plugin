@@ -18,6 +18,10 @@ END = date(2025, 4, 1)
 SNAP = PartSnapshot(7, END, 8, (), (InventoryPeriod(END, 2),), 2)
 SCOPE = HistoryScope(SNAP, END - timedelta(days=180), frozenset({9}))
 AUDIT = 'https://test.example/site/api/audit/'
+AUDIT_NEXT = ('?limit=100&model_type=part.part&model_id=7&include_children=true'
+              '&min_date=2024-12-30&max_date=2025-04-02&ordering=pk&offset=')
+ALLOC_NEXT = ('?limit=100&part=7&include_variants=false&assigned_to_shipment=true'
+              '&shipment_detail=true&ordering=pk&offset=1')
 
 
 def event(pk, code=60, qty='2.5', item=None, when='2025-03-31T12:00:00Z', location=9):
@@ -105,15 +109,25 @@ class HistoryTests(unittest.TestCase):
         first = event(1, item=11)
         returned = event(2, 105, item=11)
         again = event(3, item=11)
-        self.assertEqual(self.series(again, returned, first, first)[-1], 5)
+        # The history layer also handles non-REST sources with duplicate events.
+        self.client._iter_part_audit = Mock(return_value=[again, returned, first, first])
+        self.assertEqual(self.source().get_part_snapshot(7).historical_daily_demand[-1], 5)
+        del self.client._iter_part_audit
         self.grant.return_value = replace(SCOPE, voided_events=frozenset({1}))
         self.assertEqual(self.series(first, returned, again)[-1], 2.5)
+
+    def test_void_return_does_not_authorize_another_dispatch(self):
+        for code in (15, 31, 80, 105):
+            self.grant.return_value = replace(SCOPE, voided_events=frozenset({2}))
+            with self.subTest(code=code), self.assertRaisesRegex(HistoryUnavailable, 'Repeated'):
+                self.series(event(1, 100), event(2, code, item=1), event(3, 100, item=1))
 
     def test_conflicts_and_unresolved_repeated_outbound(self):
         self.client._iter_sales_allocations.return_value = [allocation(1)]
         for row in (event(1, qty=4), event(2, 100, item=1)):
             with self.assertRaises(HistoryUnavailable):
-                self.series(event(1), row)
+                self.client._iter_part_audit = Mock(return_value=[event(1), row])
+                self.source().get_part_snapshot(7)
 
     def test_window_boundaries_and_zero_days(self):
         for days in (30, 90, 180):
@@ -180,8 +194,8 @@ class HistoryTests(unittest.TestCase):
     def test_authenticated_pagination_and_related_objects(self):
         self.client._iter_sales_allocations.return_value = [allocation(1), allocation(2)]
         other = dict(event(5), model_type='part.bomitem')
-        self.open.side_effect = [reply(page([other, event(1)], '?offset=2', 3)),
-                                 reply(page([event(2)], count=3))]
+        self.open.side_effect = [reply(page([event(1), event(2)], AUDIT_NEXT + '2', 3)),
+                                 reply(page([other], count=3))]
         self.assertEqual(self.source().get_part_snapshot(7).historical_daily_demand[-1], 5)
         for call, offset in zip(self.open.call_args_list, ('0', '2')):
             request = call.args[0]
@@ -200,9 +214,22 @@ class HistoryTests(unittest.TestCase):
     def test_failed_or_changed_page_discards_partial_data(self):
         for last in (reply(page([event(2)], count=3)),
                      HTTPError(AUDIT, 403, 'denied', {}, None)):
-            self.open.side_effect = [reply(page([event(1)], '?offset=1', 2)), last]
+            self.open.side_effect = [reply(page([event(1)], AUDIT_NEXT + '1', 2)), last]
             with self.assertRaises(AuthenticationError if isinstance(last, HTTPError) else InvenTreeError):
                 self.source().get_part_snapshot(7)
+
+    def test_calendar_underflow_fails_before_reads(self):
+        self.grant.return_value = replace(SCOPE, snapshot=replace(SNAP, as_of=date.min))
+        with self.assertRaises(HistoryUnavailable):
+            self.source().get_part_snapshot(7)
+        self.open.assert_not_called()
+
+    def test_changed_audit_filter_fails_before_second_read(self):
+        link = AUDIT_NEXT.replace('model_id=7', 'model_id=8') + '1'
+        self.open.return_value = reply(page([event(1)], link, 2))
+        with self.assertRaises(InvenTreeError):
+            self.source().get_part_snapshot(7)
+        self.open.assert_called_once()
 
     def test_bad_or_unsafe_pages(self):
         for data in ([], page([dict(event(1), pk=None)]), {'results': [], 'next': None}, page([event(1)], count=3),
@@ -221,9 +248,9 @@ class HistoryTests(unittest.TestCase):
         self.open.assert_not_called()
 
     def test_overlapping_pages_cannot_displace_unseen_records(self):
-        self.open.side_effect = [reply(page([event(1)], '?offset=1', 2)),
+        self.open.side_effect = [reply(page([event(1)], AUDIT_NEXT + '1', 2)),
                                  reply(page([event(1)], count=2))]
-        with self.assertRaisesRegex(InvenTreeError, 'Overlapping'):
+        with self.assertRaisesRegex(InvenTreeError, 'duplicate'):
             self.source().get_part_snapshot(7)
 
     def test_untyped_customer_change_cannot_establish_zero_demand(self):
@@ -320,7 +347,7 @@ class CompletedShipmentTests(unittest.TestCase):
 
     def test_paginated_allocations_count_each_shipment_once(self):
         self.open.side_effect = [reply(page([event(1), event(2)])),
-                                 reply(page([allocation(1)], '?offset=1', 2)),
+                                 reply(page([allocation(1)], ALLOC_NEXT, 2)),
                                  reply(page([allocation(2)], count=2))]
         result = self.source.get_part_snapshot(7)
         self.assertEqual(result.historical_daily_demand, (0,) * 29 + (5,))

@@ -16,7 +16,7 @@ from asysia_inventory.history import HistoryScope
 from asysia_inventory.inventree_adapter import PartSnapshot
 
 END = date(2025, 4, 1)
-ADMIN = object()
+ADMIN = SimpleNamespace(is_authenticated=True, is_active=True)
 
 
 class StubView:
@@ -125,7 +125,7 @@ class StreamAIntegrationTests(TestCase):
                 return drf_reply(429, '1')
             offset = int(parse_qs(route.query).get('offset', ['0'])[0])
             if endpoint == '/api/audit/':
-                first = page([self.events[0]], '?offset=1')
+                first = page([self.events[0]], '?' + route.query.replace('offset=0', 'offset=1'))
                 second = page([self.events[1]])
                 data = first if offset == 0 else second
             else:
@@ -144,7 +144,7 @@ class StreamAIntegrationTests(TestCase):
 
     def install(self, *, grant, client):
         self.settings.ASYSIA_AUTHORIZED_SNAPSHOT = authorized_snapshot_provider(
-            grant=grant, client=client, days=30)
+            grant=grant, client=lambda user: client, days=30)
 
     def test_audited_history_drives_comparison_with_bounded_retry_and_pagination(self):
         client, calls = self.paged_client()
@@ -168,6 +168,22 @@ class StreamAIntegrationTests(TestCase):
         self.request.method = 'POST'
         self.assertEqual(self.call().status_code, 405)
         self.assertEqual(calls, {'/api/audit/': 3, '/api/order/so-allocation/': 1})
+
+    def test_read_client_bound_only_after_valid_grant(self):
+        calls = []
+        client = self.direct_client()
+
+        def factory(user):
+            calls.append(user)
+            return client
+
+        with self.assertRaises(ValueError):
+            authorized_snapshot_provider(grant=lambda user, pk: self.scope(), client=client)
+        for locations, status in ((frozenset(), 404), (frozenset({9}), 200)):
+            self.settings.ASYSIA_AUTHORIZED_SNAPSHOT = authorized_snapshot_provider(
+                grant=lambda user, pk: self.scope(locations=locations), client=factory)
+            self.assertEqual(self.call().status_code, status)
+        self.assertEqual(calls, [ADMIN])
 
     def test_denied_user_does_not_read_audit(self):
         client = self.direct_client()

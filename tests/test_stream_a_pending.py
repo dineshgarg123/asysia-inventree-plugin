@@ -1,50 +1,87 @@
-"""Pending Stream A acceptance contracts (NOT implemented in this worktree).
-
-These tests document the requested beta response contract. They are skipped
-until Stream A defines/implements the interface. Do not invent API behavior.
-"""
+"""Merged prediction contracts exercised through the offline host stand-in."""
 import unittest
+from dataclasses import replace
+from unittest.mock import Mock
 
-PENDING = (
-    "Pending Stream A: authenticated read-only prediction endpoint contract not "
-    "implemented/defined in this worktree (no API behavior invented)."
-)
-
-
-@unittest.skip(PENDING)
-class StreamAPredictionContractPending(unittest.TestCase):
-    def test_prediction_includes_part_and_current_stock(self):
-        # Expected (per beta brief): part identifier and current stock.
-        self.fail("Stream A contract required")
-
-    def test_prediction_includes_historical_demand_and_observation_period(self):
-        # Expected: historical demand values and observation period metadata.
-        self.fail("Stream A contract required")
-
-    def test_prediction_includes_supplier_lead_time(self):
-        # Expected: supplier lead time field.
-        self.fail("Stream A contract required")
-
-    def test_prediction_includes_conventional_safety_stock(self):
-        # Expected: conventional safety stock value.
-        self.fail("Stream A contract required")
-
-    def test_prediction_includes_statistical_predictive_safety_stock(self):
-        # Expected: statistical predictive safety stock value.
-        self.fail("Stream A contract required")
-
-    def test_prediction_includes_inventory_coverage_and_assumptions(self):
-        # Expected: inventory coverage and calculation assumptions.
-        self.fail("Stream A contract required")
+from tests.test_plugin import PluginFixture
 
 
-@unittest.skip(PENDING)
-class StreamAAuthAndValidationPending(unittest.TestCase):
-    def test_authenticated_read_only_prediction_endpoint_contract(self):
-        # Stream A must define auth scheme + endpoint shape; existing plugin uses
-        # host DRF auth + ASYSIA_AUTHORIZED_SNAPSHOT provider.
-        self.fail("Stream A contract required")
+class PredictionContracts(PluginFixture, unittest.TestCase):
+    def prediction(self):
+        self.provide(history=(0,) * 28 + (15, 10))
+        result = self.call()
+        self.assertEqual(result.status_code, 200)
+        return result.data
 
-    def test_missing_history_unavailable_lead_time_permissions_invalid_qty_contract(self):
-        # Exact error schema/status for the new endpoint must be defined by Stream A.
-        self.fail("Stream A contract required")
+    def test_part_and_current_stock(self):
+        data = self.prediction()
+        self.assertEqual((data['part_id'], data['on_hand']), (4, 3))
+
+    def test_history_and_observation_period(self):
+        data = self.prediction()
+        self.assertEqual(data['historical_daily_demand'], [0] * 28 + [15, 10])
+        self.assertEqual((data['as_of'], data['history_days']), (self.day, 30))
+
+    def test_supplier_lead_time(self):
+        self.assertEqual(self.prediction()['lead_time_days'], 2)
+
+    def test_conventional_safety_stock(self):
+        self.assertEqual(self.prediction()['baseline_safety_stock'], 8)
+
+    def test_statistical_predictive_safety_stock(self):
+        data = self.prediction()
+        self.assertEqual((data['predictive_safety_stock'], data['window_count']), (14, 29))
+
+    def test_assumptions(self):
+        self.assertIn('Complete consecutive daily observations with a fixed lead time.',
+                      self.prediction()['assumptions'])
+
+    @unittest.skip('StockPrediction defines no inventory coverage metric or units')
+    def test_inventory_coverage(self):
+        self.fail('Define coverage units and zero-demand behavior before activation')
+
+    def test_authenticated_read_only(self):
+        self.provide(history=(2,) * 7)
+        for flag in ('is_authenticated', 'is_active'):
+            setattr(self.request.user, flag, False)
+            for route in self.routes:
+                self.assertEqual(self.call(route).status_code, 404)
+            setattr(self.request.user, flag, True)
+        self.request.method = 'POST'
+        self.assertEqual(self.call().status_code, 405)
+        self.settings.ASYSIA_AUTHORIZED_SNAPSHOT.assert_not_called()
+
+    def test_invalid_inputs_and_denial(self):
+        for inputs in (dict(history=()), dict(lead=None), dict(history=(-1,) * 7)):
+            self.provide(**inputs)
+            self.assertEqual(self.call().status_code, 422)
+        self.settings.ASYSIA_AUTHORIZED_SNAPSHOT = Mock(side_effect=PermissionError)
+        self.assertEqual(self.call().status_code, 404)
+
+    def test_grant_must_match_user_part_and_locations(self):
+        self.provide(history=(1,) * 7)
+        provider = self.settings.ASYSIA_AUTHORIZED_SNAPSHOT
+        grant = provider.return_value
+        for bad in (replace(grant, user=object()), replace(grant, locations=frozenset()),
+                    replace(grant, locations=frozenset({True})),
+                    replace(grant, snapshot=replace(grant.snapshot, part_id=4.0))):
+            provider.return_value = bad
+            for route in self.routes:
+                result = self.call(route)
+                self.assertEqual(result.status_code, 404)
+                self.assertIsNone(result.data)
+
+    def test_malformed_provider_fails_closed(self):
+        self.provide(history=(1,) * 7)
+        provider = self.settings.ASYSIA_AUTHORIZED_SNAPSHOT
+        grant = provider.return_value
+        for bad in (grant.snapshot, {}, replace(grant, snapshot=object())):
+            provider.return_value = bad
+            self.assertEqual(self.call().status_code, 503)
+        for field in ('historical_daily_demand', 'scheduled_horizon', 'as_of', 'on_hand'):
+            provider.return_value = replace(grant, snapshot=replace(grant.snapshot, **{field: object()}))
+            self.assertEqual(self.call().status_code, 422)
+        provider.side_effect = RuntimeError('private')
+        result = self.call()
+        self.assertEqual(result.status_code, 503)
+        self.assertNotIn('private', str(result.data))

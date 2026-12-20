@@ -15,6 +15,18 @@ START = date(2025, 1, 1)
 SPIKES = ((0.0,) * 19 + (40.0,)) * 2
 
 
+class RangeTests(TestCase):
+    def test_large_finite_rms(self):
+        result = run_backtest(demand=(0,) * 7 + (1e200,), start=START,
+                              lead_time_days=1, history_days=7)
+        self.assertEqual(result.summary.baseline_root_mean_square_error, 1e200)
+        self.assertEqual(result.summary.predictive_root_mean_square_error, 1e200)
+
+    def test_dataset_dates_must_fit(self):
+        with self.assertRaises(ValueError):
+            synthetic_dataset('steady', days=2, start=date.max)
+
+
 class RecordingEngine:
     def __init__(self):
         self.calls = []

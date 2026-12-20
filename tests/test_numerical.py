@@ -21,6 +21,15 @@ class NumericalTests(unittest.TestCase):
         self.assertEqual(result.projected_balance, ((day, 0),))
         self.assertIsNone(result.first_stockout_date)
 
+    def test_invalid_sequences_and_numeric_overflow(self):
+        for args in (dict(historical_daily_demand=iter([1])), dict(horizon=iter([])),
+                     dict(historical_daily_demand=b'1'), dict(horizon=[None]),
+                     dict(on_hand=10**400), dict(lead_time_days=10**400),
+                     dict(historical_daily_demand=[1e308, 1e308]),
+                     dict(historical_daily_demand=[0, 1e308], service_factor=10)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.calculate(**args)
+
     def test_reject_invalid_quantities(self):
         for bad in (-1, float('inf'), float('nan'), True, None, 'invalid'):
             day = date(2026, 12, 21)

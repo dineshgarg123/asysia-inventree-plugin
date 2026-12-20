@@ -37,6 +37,12 @@ class SupplierScenario:
     seed: int
     assumptions: tuple[str, ...]
 
+    def __post_init__(self):
+        if (type(self.lead_times) is not tuple
+                or any(type(n) is not int or not 1 <= n <= (date.max - date.min).days
+                       for n in self.lead_times)):
+            raise ValueError('Supplier lead times must be positive whole days within date range')
+
     def lead_time_for(self, order_index: int) -> int:
         if type(order_index) is not int or not 0 <= order_index < len(self.lead_times):
             raise IndexError('Supplier lead-time scenario exhausted')
@@ -340,6 +346,8 @@ def simulate(*, demand: Sequence[float], start: date, opening_on_hand: float,
                     lead = supplier.lead_time_for(order_index)
                 except IndexError:
                     raise ValueError('Supplier lead-time scenario exhausted') from None
+                if lead > (date.max - day).days:
+                    raise ValueError('Receipt date exceeds supported range')
                 order = SimulatedPurchaseOrder(
                     sequence=order_index, order_day=day,
                     receipt_day=day + timedelta(days=lead), quantity=quantity,

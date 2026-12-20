@@ -27,7 +27,10 @@ class InventoryResult:
 
 
 def _quantity(value):
-    return type(value) in (int, float) and isfinite(value) and value >= 0
+    try:
+        return type(value) in (int, float) and isfinite(value) and value >= 0
+    except OverflowError:
+        return False
 
 
 def calculate_baseline(*, on_hand: float, historical_daily_demand: Sequence[float],
@@ -39,6 +42,11 @@ def calculate_baseline(*, on_hand: float, historical_daily_demand: Sequence[floa
     Forecast dates must be sorted and unique. Forecast scenarios here use
     per-period demand supplied by the caller, not an inferred patented model.
     """
+    for values in (historical_daily_demand, horizon):
+        if not isinstance(values, Sequence) or isinstance(values, (str, bytes, bytearray)):
+            raise ValueError('Demand and horizon must be sequences')
+    historical_daily_demand = tuple(historical_daily_demand)
+    horizon = tuple(horizon)
     if not historical_daily_demand:
         raise ValueError('At least one historical daily demand observation is required')
     if not all(_quantity(v) for v in historical_daily_demand):
@@ -54,15 +62,19 @@ def calculate_baseline(*, on_hand: float, historical_daily_demand: Sequence[floa
         raise ValueError('Minimum order quantity must be a nonnegative integer')
     prev = None
     for p in horizon:
-        if not isinstance(p.day, date) or (prev is not None and p.day <= prev):
+        if (type(p) is not InventoryPeriod or type(p.day) is not date
+                or (prev is not None and p.day <= prev)):
             raise ValueError('Horizon dates must be strictly increasing')
         prev = p.day
         if not _quantity(p.demand) or not _quantity(p.scheduled_receipts):
             raise ValueError('Demand and receipts must be finite and nonnegative')
     avg = mean(vals)
     sigma = pstdev(vals) if len(vals) > 1 else 0.0
-    ss = ceil(service_factor * sigma * sqrt(lead_time_days) - 1e-12)
-    reorder_point = ceil(avg * lead_time_days + ss - 1e-12)
+    try:
+        ss = ceil(service_factor * sigma * sqrt(lead_time_days) - 1e-12)
+        reorder_point = ceil(avg * lead_time_days + ss - 1e-12)
+    except OverflowError:
+        raise ValueError('Safety stock or reorder point exceeds numerical range') from None
     balance = float(on_hand)
     projection = []
     first = None

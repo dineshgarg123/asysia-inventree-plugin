@@ -83,7 +83,9 @@ class FixtureTests(unittest.TestCase):
             route = urlsplit(url)
             offset = int(parse_qs(route.query)['offset'][0])
             rows = events if route.path == '/api/audit/' else allocations
-            following = f'?offset={offset + 1}' if offset + 1 < len(rows) else None
+            following = None
+            if offset + 1 < len(rows):
+                following = '?' + route.query.replace(f'offset={offset}', f'offset={offset + 1}')
             return dict(results=[rows[offset]], next=following, count=len(rows))
 
         client._get = Mock(side_effect=get)

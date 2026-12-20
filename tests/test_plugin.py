@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from asysia_inventory import InventoryPeriod
-from asysia_inventory.inventree_adapter import PartSnapshot
+from asysia_inventory.inventree_adapter import AuthorizedSnapshot, PartSnapshot
 
 
 class StubView:
@@ -39,7 +39,7 @@ class StubUrlsMixin:
         self.urlpatterns = self.URLS
 
 
-class PluginTests(unittest.TestCase):
+class PluginFixture:
     def setUp(self):
         self.settings = SimpleNamespace()
         modules = {
@@ -61,16 +61,19 @@ class PluginTests(unittest.TestCase):
             self.module = import_module(entry.module)
         self.plugin = self.plugin_class()
         self.routes = {name: view for _, view, name in self.plugin.urlpatterns}
-        self.request = SimpleNamespace(user=object(), method='GET')
+        self.request = SimpleNamespace(user=SimpleNamespace(is_authenticated=True, is_active=True), method='GET')
         self.day = date(2026, 12, 20)
 
     def provide(self, part=4, history=(2, 2), lead=2, horizon=()):
         snapshot = PartSnapshot(part, self.day, 3, history, horizon, lead)
-        self.settings.ASYSIA_AUTHORIZED_SNAPSHOT = Mock(return_value=snapshot)
+        self.settings.ASYSIA_AUTHORIZED_SNAPSHOT = Mock(
+            return_value=AuthorizedSnapshot(self.request.user, frozenset({9}), snapshot))
 
     def call(self, endpoint='prediction'):
         return self.routes[endpoint](self.request, part_id=4)
 
+
+class PluginTests(PluginFixture, unittest.TestCase):
     def test_registration(self):
         self.assertIs(self.plugin_class, self.module.AsysiaPlugin)
         config = (Path(__file__).resolve().parents[1] / 'pyproject.toml').read_text()
@@ -165,7 +168,7 @@ class PluginTests(unittest.TestCase):
         with patch.dict(sys.modules, modules):
             from runpy import run_path
             run_path(str(Path(__file__).resolve().parents[1] / 'integration_test' / 'fixture_wsgi.py'))
-        self.request.user = SimpleNamespace(is_active=True, is_superuser=True,
+        self.request.user = SimpleNamespace(is_authenticated=True, is_active=True, is_superuser=True,
                                             username='asysia_admin')
         expected = dict(part_id=4, as_of=self.day, on_hand=8.0, lead_time_days=2, history_days=7,
                         first_stockout_date=date(2026, 12, 22),

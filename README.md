@@ -85,10 +85,12 @@ Requires Python 3.10+. Calculation and functional tests use the standard library
 python3 -m unittest discover -s tests -v
 ```
 
+The offline validation tool versions are recorded in `constraints-build.txt`. Use a matching approved environment with build isolation disabled to reproduce the check. Review the pins before release.
+
 To build a wheel manually for transfer to the target environment:
 
 ```bash
-python3 -m pip wheel --no-deps --no-build-isolation -w dist .
+python3 -m pip wheel --no-index --no-deps --no-build-isolation -w dist .
 ```
 
 The packaging tests check the wheel import paths and entry point, source archive contents, Python metadata and exclusion of credentials, keys and generated databases. Do not publish these artifacts to a package index.
@@ -105,9 +107,9 @@ Assumptions: daily demand observations are complete and nonnegative, discrete st
 
 ## Feature scope and limitations
 
-**Conventional safety stock** is the only method wired into the plugin endpoints. `prediction/` returns the buffer, reorder point and suggested order; `projection/` returns projected balances and the first stockout. It uses a fixed service factor of 1.65 in the standalone baseline, population deviation of the supplied complete daily observations and a verified fixed lead time. It does not guarantee service, model lead-time variance, net open purchase orders out of the reorder trigger, infer demand from stock changes or make any inventory or order writes. The provider owns part, location and user authorization.
+**Conventional safety stock** appears as `baseline_safety_stock` alongside the empirical estimate in `prediction/`. The standalone baseline also calculates the reorder point and suggested order quantity. It uses a fixed service factor of 1.65 in the standalone baseline, population deviation of the supplied complete daily observations and a verified fixed lead time. It does not guarantee service, model lead-time variance, net open purchase orders out of the reorder trigger, infer demand from stock changes or make any inventory or order writes. The provider owns part, location and user authorization.
 
-**Predictive safety stock** is a separate read-only Python engine in `asysia_inventory/predictive.py`; the plugin endpoints continue to use the conventional baseline. It ranks contiguous lead-time demand windows from verified historical observations at a target cycle-service level. It preserves within-window clustering, but assumes future demand resembles the supplied history and does not model trend, seasonality, censored sales or lead-time variability. It returns no buffer below seven observations or two lead-time cycles, marks small or intermittent samples as low confidence, and can still return zero when a rare spike lies above the selected percentile. Missing history, missing lead time and invalid inputs raise `ValueError`. It is not Garg’s Principle and is not a calibrated service guarantee.
+**Predictive safety stock** uses the read-only engine in `asysia_inventory/predictive.py` on both plugin routes. It ranks contiguous lead-time demand windows from verified historical observations at a target cycle-service level. It preserves within-window clustering, but assumes future demand resembles the supplied history and does not model trend, seasonality, censored sales or lead-time variability. It returns no buffer below seven observations or two lead-time cycles, marks small or intermittent samples as low confidence, and can still return zero when a rare spike lies above the selected percentile. Missing history, missing lead time and invalid inputs raise `ValueError`. It is not Garg’s Principle and is not a calibrated service guarantee.
 
 **Historical demand extraction** is opt-in and uses InvenTree 1.7.7 audit, stock, allocation and shipment records. It fails closed on gaps, redaction, ambiguous reversals, unknown event codes and uncertain location scope. It requires a trusted server-side grant certifying a complete window and exact permitted locations; an empty or unavailable window is never replaced with a zero series. See the detailed contract below before enabling it.
 
@@ -125,7 +127,7 @@ for part in source.iter_part_snapshots():
     print(part.part_id, part.on_hand)
 ```
 
-The client sends GET requests with Token authentication to `/api/part/{pk}/` and `/api/part/`. It rejects redirects, uses a 10-second socket timeout by default and limits reads to 8 MiB per response and 1,000 pages. It supports plain arrays and limit/offset pages. AuthenticationError covers HTTP 401 and 403. Catch its parent InvenTreeError for other HTTP, transport or response failures. Discard partial scans after errors. Concurrent stock changes can affect a scan.
+The client sends GET requests with Token authentication to `/api/part/{pk}/` and `/api/part/`. It rejects redirects, uses a 10-second socket timeout by default and limits reads to 8 MiB per response and 1,000 pages. It accepts short unpaginated part arrays (under 100 records). Paginated responses must have stable counts, ascending unique primary keys and next links preserving all filters, ordering and limit. Audit and allocation scans always require counted pages. GET requests retry HTTP 429 at most twice with delays of one and two seconds when Retry-After is absent. Single-digit delays from zero to five seconds use a one-second minimum. Other values stop the request. AuthenticationError covers HTTP 401 and 403. Catch its parent InvenTreeError for other HTTP, transport or response failures. Discard partial scans after errors. Concurrent stock changes can affect a scan.
 
 The [InvenTree part serializer](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/part/serializers.py) exposes `pk` and `in_stock`. The latter maps directly to on_hand for that part, without adding variants or subtracting allocations. This aggregate cannot enforce a location filter. Verify token visibility and stock scope before use. The UTC retrieval date supplies as_of. Missing stock raises an error. Empty history and horizon tuples indicate unavailable observations and schedules. Lead time remains None. Supply verified planning inputs before calling the baseline.
 
@@ -133,7 +135,7 @@ The [InvenTree part serializer](https://github.com/inventree/InvenTree/blob/mast
 
 `optional_plugin/asysia.py` uses the [InvenTree URLs mixin](https://docs.inventree.org/en/stable/plugins/mixins/urls/) and Django REST Framework host authentication. GET routes under `/plugin/asysia-inventory/parts/<part_id>/` are `prediction/` for the conventional-versus-empirical comparison and `projection/` for balances and first stockout. The existing authenticated routes are extended; no duplicate endpoints are added.
 
-The host must configure a read-only Django setting callable `ASYSIA_AUTHORIZED_SNAPSHOT(user, part_id)`. Enforce part and location permissions there and return None for denied or missing parts (404). Return a PartSnapshot with verified historical demand, on-hand inventory, fixed lead time and optional horizon for authorized users. An absent provider yields 503. Missing or insufficient demand history, unknown lead time and a missing projection horizon yield 422. Failed reads never become a zero-demand series.
+The host must configure a read-only Django setting callable `ASYSIA_AUTHORIZED_SNAPSHOT(user, part_id)`. Enforce part and location permissions there and return None for denied or missing parts (404). For authorized requests return `AuthorizedSnapshot(user, locations, snapshot)` from `asysia_inventory.inventree_adapter`. Pass the same active authenticated user object, a nonempty frozenset of positive location IDs (explicit None only for all-location access), and a PartSnapshot with verified demand and horizon tuples, scoped stock and fixed lead time. A bare PartSnapshot now fails with 503. Check the user’s role and exact part and location permissions before reading. Apply the same scope to every field. An absent provider yields 503. Missing or insufficient demand history, unknown lead time and a missing projection horizon yield 422. Failed reads never become a zero-demand series.
 
 The local pyproject.toml declares the [inventree_plugins entry point](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/plugin/_internal/helpers.py). Package discovery, activation and [custom plugin URLs](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/plugin/urls.py) must be enabled on the host, including ENABLE_PLUGINS_URL. The views inherit InvenTree’s default DRF authentication and [permissions](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/InvenTree/permissions.py) and declare stock.view for role and OAuth scope checks. Retain the host defaults. The provider remains responsible for part access and location filtering.
 
@@ -141,7 +143,7 @@ Responses use DRF rendering of result dictionaries, with dates serialized as ISO
 
 ### Stream A host wiring
 
-`integration_test/history_provider.py` connects the authorized history extractor to the existing plugin provider without exposing raw audit pages. The grant callable must enforce user, part, location, lead time and retention before returning a `HistoryScope` whose snapshot has no preseeded demand. The read client or client factory must be server-side and read-only.
+`integration_test/history_provider.py` connects the authorized history extractor to the existing plugin provider without exposing raw audit pages. The grant callable must enforce user, part, location, lead time and retention before returning a `HistoryScope` whose snapshot has no preseeded demand. Supply a server-side factory that receives the authorized user and returns a read-only client bound to that user. Shared client instances are rejected.
 
 ```python
 from integration_test.history_provider import authorized_snapshot_provider

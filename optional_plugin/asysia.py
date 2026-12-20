@@ -9,7 +9,10 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from asysia_inventory.history import HistoryUnavailable
-from asysia_inventory.inventree_adapter import AuthenticationError, InvenTreeError
+from asysia_inventory.inventree_adapter import (
+    AuthenticationError, AuthorizedSnapshot, InvenTreeError, PartSnapshot,
+    _valid_id, valid_locations,
+)
 from asysia_inventory.predictive import EmpiricalSafetyStockEngine
 
 
@@ -27,11 +30,15 @@ class Prediction(APIView):
         return StockItem.objects.none()
 
     def _snapshot(self, request, part_id):
+        user = getattr(request, 'user', None)
+        if (getattr(user, 'is_authenticated', False) is not True
+                or getattr(user, 'is_active', False) is not True or not _valid_id(part_id)):
+            return None, Response(status=404)
         provider = getattr(settings, 'ASYSIA_AUTHORIZED_SNAPSHOT', None)
         if not callable(provider):
             return None, Response({'detail': 'Snapshot provider unavailable'}, status=503)
         try:
-            snapshot = provider(request.user, part_id)
+            grant = provider(user, part_id)
         except PermissionError:
             return None, Response(status=404)
         except HistoryUnavailable:
@@ -42,8 +49,20 @@ class Prediction(APIView):
             return None, Response({'detail': 'Inventory source unavailable'}, status=503)
         except (ValueError, OverflowError):
             return None, Response({'detail': 'Invalid planning inputs'}, status=422)
-        if snapshot is None or snapshot.part_id != part_id:
+        except Exception:
+            # Host callbacks may fail with arbitrary backend-specific exceptions.
+            return None, Response({'detail': 'Snapshot provider unavailable'}, status=503)
+        if grant is None:
             return None, Response(status=404)
+        if type(grant) is not AuthorizedSnapshot or type(grant.snapshot) is not PartSnapshot:
+            return None, Response({'detail': 'Invalid snapshot provider response'}, status=503)
+        snapshot = grant.snapshot
+        if (grant.user is not user or not valid_locations(grant.locations)
+                or not _valid_id(snapshot.part_id) or snapshot.part_id != part_id):
+            return None, Response(status=404)
+        if (type(snapshot.historical_daily_demand) is not tuple
+                or type(snapshot.scheduled_horizon) is not tuple):
+            return None, Response({'detail': 'Invalid planning inputs'}, status=422)
         if not snapshot.historical_daily_demand or snapshot.lead_time_days is None:
             return None, Response({'detail': 'Demand history and lead time required'}, status=422)
         if self.projection_only and not snapshot.scheduled_horizon:

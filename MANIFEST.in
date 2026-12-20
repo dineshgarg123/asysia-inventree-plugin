@@ -1,5 +1,6 @@
 include README.md
 include pyproject.toml
+include constraints-build.txt
 recursive-include asysia_inventory *.py
 recursive-include optional_plugin *.py
 recursive-include tests *.py

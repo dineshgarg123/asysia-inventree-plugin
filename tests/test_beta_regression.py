@@ -123,12 +123,14 @@ class IncorrectStockQuantityRegressionTests(unittest.TestCase):
 
 
 class RateLimitRegressionTests(unittest.TestCase):
-    def test_adapter_429_is_reported_without_leaking_token(self):
+    @patch('asysia_inventory.inventree_adapter.time.sleep')
+    def test_adapter_429_is_reported_without_leaking_token(self, sleep):
         source = InvenTreeRESTSource('https://inventory.example', 'secret')
         err = HTTPError('https://inventory.example/api/part/4/', 429, 'secret-body', {}, None)
         with patch.object(source._client, 'open', side_effect=err):
             with self.assertRaises(InvenTreeError) as caught:
                 source.get_part_snapshot(4)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(1,), (2,)])
         self.assertNotIsInstance(caught.exception, AuthenticationError)
         self.assertNotIn('secret', str(caught.exception))
 

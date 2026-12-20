@@ -7,7 +7,7 @@ from django.utils.timezone import localdate
 from part.models import Part
 
 from asysia_inventory import InventoryPeriod
-from asysia_inventory.inventree_adapter import PartSnapshot
+from asysia_inventory.inventree_adapter import AuthorizedSnapshot, PartSnapshot
 
 
 def scenario(user, part_id):
@@ -20,8 +20,9 @@ def scenario(user, part_id):
     # Synthetic observations, lead time and receipt scenario, independent of draft PO.
     horizon = tuple(InventoryPeriod(today + timedelta(days=i), 5, receipt)
                     for i, receipt in enumerate((0, 0, 20), 1))
-    return PartSnapshot(part.pk, today, float(part.get_stock_count(include_variants=False)),
-                        (5,) * 7, horizon, 2)
+    snapshot = PartSnapshot(part.pk, today, float(part.get_stock_count(include_variants=False)),
+                            (5,) * 7, horizon, 2)
+    return AuthorizedSnapshot(user, None, snapshot)
 
 
 settings.ASYSIA_AUTHORIZED_SNAPSHOT = scenario

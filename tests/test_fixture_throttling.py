@@ -86,7 +86,9 @@ class FixtureThrottleTests(TestCase):
         self.assertEqual(self.dispatch.call_count, 4)
 
     def test_rate_limit_on_second_page_retries_only_that_page(self):
-        first = response(200, data=dict(count=2, results=[{'pk': 1}], next='?offset=1'))
+        first = response(200, data=dict(count=2, results=[{'pk': 1}], next=(
+            '?limit=100&offset=1&model_type=part.part&model_id=7&include_children=true'
+            '&min_date=2025-01-01&max_date=2025-01-02&ordering=pk')))
         last = response(200, data=dict(count=2, results=[{'pk': 2}], next=None))
         self.dispatch.side_effect = [first, response(429, '1'), last]
         client = fixture_client(self.reads, self.admin, lambda page: page)

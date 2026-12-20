@@ -6,7 +6,7 @@ from math import isfinite
 from typing import Callable
 from zoneinfo import ZoneInfo
 
-from .inventree_adapter import InvenTreeError, InvenTreeRESTSource, PartSnapshot, _valid_id
+from .inventree_adapter import InvenTreeError, InvenTreeRESTSource, PartSnapshot, _valid_id, valid_locations
 
 
 class HistoryUnavailable(InvenTreeError):
@@ -88,6 +88,8 @@ def _completed_allocations(rows, part_id):
     completed = {}
     seen = set()
     for row in rows:
+        if not isinstance(row, dict):
+            raise HistoryUnavailable('Malformed allocation')
         pk = _id(row.get('pk'))
         if pk in seen or _id(row.get('part')) != part_id:
             raise HistoryUnavailable('Repeated or unrelated sales allocation')
@@ -144,18 +146,19 @@ class HistoricalDemandSource:
         if not _valid_id(part_id):
             raise ValueError('Invalid part ID')
         scope = self.authorize(part_id)
-        if (scope is None or not _valid_id(scope.snapshot.part_id)
+        if (type(scope) is not HistoryScope or type(scope.snapshot) is not PartSnapshot
+                or not _valid_id(scope.snapshot.part_id)
                 or scope.snapshot.part_id != part_id):
             raise PermissionError('Unauthorized part')
-        if scope.locations is not None and (
-                not isinstance(scope.locations, frozenset) or not scope.locations
-                or not all(map(_valid_id, scope.locations))):
+        if not valid_locations(scope.locations):
             raise PermissionError('Invalid location grant')
         if not isinstance(scope.voided_events, frozenset) or not all(map(_valid_id, scope.voided_events)):
             raise HistoryUnavailable('Invalid void references')
         end = scope.snapshot.as_of
         if type(end) is not date or end > datetime.now(self.zone).date():
             raise HistoryUnavailable('Invalid local snapshot date')
+        if (end - date.min).days < self.days + 2:
+            raise HistoryUnavailable('Audit range precedes supported dates')
         start = end - timedelta(days=self.days)
         if type(scope.complete_from) is not date or scope.complete_from > start:
             raise HistoryUnavailable('Incomplete audit coverage')
@@ -178,7 +181,10 @@ class HistoricalDemandSource:
                 continue
             pk = _id(row.get('pk'))
             stamp = _instant(row.get('timestamp'))
-            local_day = stamp.astimezone(self.zone).date()
+            try:
+                local_day = stamp.astimezone(self.zone).date()
+            except OverflowError:
+                raise HistoryUnavailable('Invalid local audit date') from None
             # Keep padded order events for comparison with the business date.
             if not start <= local_day < end and not (
                     self.mode == 'shipment' and row.get('event_type') == 60):
@@ -223,7 +229,7 @@ class HistoricalDemandSource:
                 if not isinstance(changes, dict) or any(
                         field in changes for field in ('customer', 'sales_order', 'consumed_by')):
                     raise HistoryUnavailable('Unclassified outbound field change')
-            if code in (15, 31, 80, 105):
+            if code in (15, 31, 80, 105) and pk not in scope.voided_events:
                 outstanding.discard(item)
             if code not in CATEGORIES[self.mode] or pk in scope.voided_events:
                 continue
