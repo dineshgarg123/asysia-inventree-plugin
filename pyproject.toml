@@ -1,14 +1,20 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=64", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "asysia-inventree-plugin"
-version = "0.1.0.dev0"
-description = "Read-only conventional and empirical inventory planning for InvenTree"
+version = "0.1.0b1"
+description = "ASYSIA Inventory Intelligence — read-only safety stock and projections for InvenTree"
+authors = [{name = "Dinesh Kumar Garg"}]
+license = {file = "LICENSE"}
+dependencies = []
+keywords = ["inventree", "inventory", "safety-stock", "forecasting"]
 readme = "README.md"
 requires-python = ">=3.10"
 classifiers = [
+    "Development Status :: 4 - Beta",
+    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -19,5 +25,6 @@ classifiers = [
 asysia_inventory = "asysia_inventree_plugin.asysia:AsysiaPlugin"
 
 [tool.setuptools]
+include-package-data = false
 packages = ["asysia_inventory", "asysia_inventree_plugin"]
 package-dir = {asysia_inventree_plugin = "optional_plugin"}

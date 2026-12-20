@@ -1,9 +1,11 @@
 include README.md
+include LICENSE
+include CHANGELOG.md
 include pyproject.toml
-include constraints-build.txt
+include docs/methods.md
 recursive-include asysia_inventory *.py
 recursive-include optional_plugin *.py
-recursive-include tests *.py
+prune tests
 prune integration_test
 global-exclude .env
 global-exclude .env.*

@@ -89,6 +89,7 @@ class PredictionContracts(PluginFixture, unittest.TestCase):
         provider.side_effect = RuntimeError('private')
         with self.assertLogs(self.module.__name__, 'ERROR') as logs:
             result = self.call()
-        self.assertIs(logs.records[0].exc_info[0], RuntimeError)
+        self.assertIsNone(logs.records[0].exc_info)
+        self.assertNotIn('private', logs.output[0])
         self.assertEqual(result.status_code, 503)
         self.assertNotIn('private', str(result.data))

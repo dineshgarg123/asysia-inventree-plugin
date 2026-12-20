@@ -1,1 +1,1 @@
-"""Optional InvenTree plugin package."""
+"""ASYSIA Inventory Intelligence plugin for InvenTree."""

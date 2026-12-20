@@ -9,7 +9,7 @@ from math import isfinite
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from typing import Protocol, Sequence
+from typing import Protocol
 from .baseline import InventoryPeriod
 
 @dataclass(frozen=True)
@@ -20,7 +20,7 @@ class PartSnapshot:
     historical_daily_demand: tuple[float, ...]
     scheduled_horizon: tuple[InventoryPeriod, ...]
     lead_time_days: int | None
-    synthetic_lead_time: bool = False
+    lead_time_assumption: str | None = None
 
 @dataclass(frozen=True)
 class AuthorizedSnapshot:
@@ -37,15 +37,6 @@ def valid_locations(locations):
 
 class InventoryReadSource(Protocol):
     def get_part_snapshot(self, part_id: int) -> PartSnapshot: ...
-
-class StaticSnapshotSource:
-    """Test fixture source only: proves callers can use a read-only adapter."""
-    def __init__(self, snapshots: Sequence[PartSnapshot]):
-        self._snapshots = {s.part_id: s for s in snapshots}
-
-    def get_part_snapshot(self, part_id: int) -> PartSnapshot:
-        return self._snapshots[part_id]
-
 
 class InvenTreeError(Exception):
     """Request failed or the server returned unusable inventory."""

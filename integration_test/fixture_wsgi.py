@@ -67,8 +67,12 @@ def _grant_336(user, part_id):
             raise HistoryUnavailable('Fixture location balance drift')
         on_hand += balance
     anchor = part.creation_date
+    note = None
+    if synthetic:
+        note = (f'Synthetic supplier lead time of {lead} days for isolated testing only. '
+                'This value does not represent observed supplier performance.')
     snapshot = PartSnapshot(part_id, anchor, float(on_hand), (), (), lead,
-                            synthetic_lead_time=synthetic)
+                            lead_time_assumption=note)
     return HistoryScope(snapshot, anchor - timedelta(days=30), frozenset(locations))
 
 

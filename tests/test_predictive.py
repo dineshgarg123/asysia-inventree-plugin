@@ -105,6 +105,7 @@ class PredictionTests(TestCase):
     def test_bad_snapshot_fields(self):
         for key, values in (
             ('lead_time_days', (0, None, 2.5, False, -1)),
+            ('lead_time_assumption', (True, '', '  ', 'a\nb', 'x' * 257)),
             ('part_id', (0, True, None)),
             ('as_of', (None, datetime(2025, 4, 1))),
             ('on_hand', (None, True, -1, float('inf'))),

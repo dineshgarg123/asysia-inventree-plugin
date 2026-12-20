@@ -46,7 +46,9 @@ def _validate(snapshot, service_level):
         raise ValueError('Expected a positive part ID')
     if type(service_level) not in (int, float) or not 0.5 <= service_level < 1:
         raise ValueError('Cycle service level must be in [0.5, 1)')
-    if type(snapshot.synthetic_lead_time) is not bool:
+    note = snapshot.lead_time_assumption
+    if note is not None and (type(note) is not str or not note.strip()
+                             or len(note) > 256 or not note.isprintable()):
         raise ValueError('Invalid lead-time provenance')
     if type(snapshot.lead_time_days) is not int or snapshot.lead_time_days <= 0:
         raise ValueError('Supply a verified positive integer lead time')
@@ -122,9 +124,8 @@ class EmpiricalSafetyStockEngine:
             'Target is cycle service probability. Future demand resembles the observed period.',
             'Safety stock is rounded up to whole units. Overlapping windows are dependent.',
         ]
-        if snapshot.synthetic_lead_time:
-            assumptions.insert(0, f'Synthetic supplier lead time of {lead} days for isolated testing only. '
-                                  'This value does not represent observed supplier performance.')
+        if snapshot.lead_time_assumption:
+            assumptions.insert(0, snapshot.lead_time_assumption)
         if active == 0:
             indicators.append('No positive demand observed. Future demand may still occur.')
         elif active * 2 <= n:

@@ -1,4 +1,4 @@
-"""Optional host-only scaffold. Requires InvenTree, Django and DRF."""
+"""Read-only InvenTree plugin using host authentication and permissions."""
 from dataclasses import asdict
 import logging
 
@@ -49,16 +49,16 @@ class Prediction(APIView):
         except HistoryUnavailable:
             return None, Response({'detail': 'Demand history unavailable'}, status=422)
         except AuthenticationError:
-            logger.exception('ASYSIA inventory source authentication failed')
+            logger.error('ASYSIA inventory source authentication failed')
             return None, Response({'detail': 'Inventory source authentication failed'}, status=503)
         except InvenTreeError:
-            logger.exception('ASYSIA inventory source read failed')
+            logger.error('ASYSIA inventory source read failed')
             return None, Response({'detail': 'Inventory source unavailable'}, status=503)
         except (ValueError, OverflowError):
             return None, Response({'detail': 'Invalid planning inputs'}, status=422)
         except Exception:
             # Keep request objects, credentials and snapshot contents out of the message.
-            logger.exception('ASYSIA unexpected snapshot provider failure')
+            logger.error('ASYSIA unexpected snapshot provider failure')
             return None, Response({'detail': 'Snapshot provider unavailable'}, status=503)
         if grant is None:
             return None, Response(status=404)
@@ -120,7 +120,10 @@ class Prediction(APIView):
 
 
 class AsysiaPlugin(UrlsMixin, InvenTreePlugin):
-    NAME = 'ASYSIA Inventory'
+    NAME = 'ASYSIA Inventory Intelligence'
+    AUTHOR = 'Dinesh Kumar Garg'
+    VERSION = '0.1.0b1'
+    DESCRIPTION = 'Read-only conventional and empirical safety stock and projected balances.'
     SLUG = 'asysia-inventory'
     URLS = [
         path('parts/<int:part_id>/prediction/', Prediction.as_view(), name='prediction'),

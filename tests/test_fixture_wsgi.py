@@ -250,7 +250,8 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
         self.cursor.fetchone.return_value = ('other', 'asysia_test')
         with self.assertLogs(self.module.__name__, 'ERROR') as logs:
             self.assertEqual(self.call().status_code, 503)
-        self.assertIn('Wrong database or project', logs.output[0])
+        self.assertIn('unexpected snapshot provider failure', logs.output[0])
+        self.assertNotIn('Wrong database or project', logs.output[0])
         self.cursor.fetchone.return_value = ('asysia_test', 'asysia_test')
         self.locations[fixture.SECOND] = 9
         self.assertEqual(self.call().status_code, 404)
@@ -281,7 +282,8 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
         self.view = restricted
         with self.assertLogs(self.module.__name__, 'ERROR') as logs:
             self.assertEqual(self.call().status_code, 503)
-        self.assertIn('Unexpected fixture route wrapper', logs.output[0])
+        self.assertIn('unexpected snapshot provider failure', logs.output[0])
+        self.assertNotIn('Unexpected fixture route wrapper', logs.output[0])
         self.assertEqual(self.dispatches, [])
 
     def test_duplicate_audit_pk_across_pages_still_fails(self):
@@ -289,10 +291,10 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
         self.events[1]['pk'] = self.events[0]['pk']
         with self.assertLogs(self.module.__name__, 'ERROR') as logs:
             self.assertEqual(self.call().status_code, 503)
-        self.assertIn('duplicate identity', logs.output[0])
+        self.assertIn('inventory source read failed', logs.output[0])
         self.assertEqual(self.dispatches, ['/api/audit/'] * 2)
 
-    def test_unordered_source_logs_traceback_and_retains_pagination_checks(self):
+    def test_unordered_source_logs_safely_and_retains_pagination_checks(self):
         self.enable_synthetic()
         for rows, stage in ((self.events, '_iter_part_audit'),
                             (self.allocations, '_completed_allocations')):
@@ -303,11 +305,10 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
                 self.assertEqual(response.status_code, 503)
                 self.assertEqual(response.data, {'detail': 'Inventory source unavailable'})
                 self.assertEqual(len(logs.records), 1)
-                self.assertIsNotNone(logs.records[0].exc_info)
-                self.assertIn('unordered identity', logs.output[0])
-                self.assertIn('Traceback', logs.output[0])
-                self.assertEqual('_completed_allocations' in logs.output[0],
-                                 stage == '_completed_allocations')
+                self.assertIsNone(logs.records[0].exc_info)
+                self.assertIn('inventory source read failed', logs.output[0])
+                self.assertNotIn('Traceback', logs.output[0])
+                self.assertNotIn('_completed_allocations', logs.output[0])
 
     def test_unexpected_failures_log_once_without_exposing_backend_details(self):
         for operation in (self.cursor.execute, self.part.stock_entries, self.factory.get,
@@ -319,9 +320,10 @@ class HistoricalWSGITests(PluginFixture, unittest.TestCase):
                 self.assertEqual(response.status_code, 503)
                 self.assertEqual(response.data, {'detail': 'Snapshot provider unavailable'})
                 self.assertEqual(len(logs.records), 1)
-                self.assertIs(logs.records[0].exc_info[0], RuntimeError)
-                self.assertIn('Traceback', logs.output[0])
+                self.assertIsNone(logs.records[0].exc_info)
+                self.assertNotIn('Traceback', logs.output[0])
                 self.assertNotIn(self.user.username, logs.output[0])
+                self.assertNotIn('private backend detail', logs.output[0])
 
     def test_source_drift_never_substitutes_expected_history(self):
         self.events[0]['changes']['location'] = [999, None]

@@ -1,7 +1,17 @@
 import unittest
 from datetime import date, timedelta
 from asysia_inventory import InventoryPeriod, calculate_baseline
-from asysia_inventory.inventree_adapter import PartSnapshot, StaticSnapshotSource
+from asysia_inventory.inventree_adapter import PartSnapshot
+
+
+class StaticSnapshotSource:
+    """Test fixture source only: proves callers can use a read-only adapter."""
+    def __init__(self, snapshots):
+        self._snapshots = {s.part_id: s for s in snapshots}
+
+    def get_part_snapshot(self, part_id: int) -> PartSnapshot:
+        return self._snapshots[part_id]
+
 
 T0 = date(2026, 12, 21)
 def period(d, demand, receipts=0):

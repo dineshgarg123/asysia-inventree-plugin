@@ -2,6 +2,7 @@
 import ast
 from email.parser import Parser
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -41,10 +42,13 @@ class PackagingTests(unittest.TestCase):
         shutil.copytree(
             root, cls.source,
             ignore=shutil.ignore_patterns(
-                '.git', '__pycache__', '*.pyc', '*.egg-info',
+                '.git', '.aws', '.env', '.env.*', '__pycache__', '*.pyc', '*.egg-info',
                 'build', 'dist', '.venv', 'venv', '.opencode', '.codex',
             ),
         )
+        # Ensure incidental test files do not leak through sdist defaults.
+        (cls.source / 'tests' / 'test_release_canary.py').write_text('RELEASE_CANARY = True')
+        (cls.source / 'integration_test' / '.env').write_text('RELEASE_CANARY=True')
         cls.wheel = cls.build('wheel')
         cls.sdist = cls.build('sdist')
         with ZipFile(cls.wheel) as archive:
@@ -70,6 +74,7 @@ class PackagingTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, '-c', BUILD_SCRIPT, kind, str(cls.dist)],
             cwd=cls.source, capture_output=True, text=True, check=False,
+            env=dict(os.environ, PIP_NO_INDEX='1', SOURCE_DATE_EPOCH='1704067200'),
         )
         if result.returncode:
             raise AssertionError(
@@ -96,13 +101,14 @@ class PackagingTests(unittest.TestCase):
         expected = {
             f'asysia_inventory/{name}.py'
             for name in ('__init__', 'baseline', 'history', 'inventree_adapter',
-                         'predictive', 'backtest', 'optimizer', 'simulation')
+                         'predictive', 'history_provider', 'backtest', 'optimizer', 'simulation')
         }
         expected.update({
             'asysia_inventree_plugin/__init__.py',
             'asysia_inventree_plugin/asysia.py',
         })
-        self.assertTrue(expected.issubset(self.wheel_names))
+        self.assertEqual({name for name in self.wheel_names if '.dist-info/' not in name},
+                         expected)
         self.assertFalse(any(name.startswith(('tests/', 'integration_test/'))
                               for name in self.wheel_names))
         self.assertEqual(
@@ -111,25 +117,78 @@ class PackagingTests(unittest.TestCase):
             'asysia_inventory = asysia_inventree_plugin.asysia:AsysiaPlugin\n',
         )
         self.assertEqual(self.metadata['Name'], 'asysia-inventree-plugin')
-        self.assertEqual(self.metadata['Version'], '0.1.0.dev0')
+        self.assertEqual(self.metadata['Version'], '0.1.0b1')
+        self.assertEqual(self.metadata['Author'], 'Dinesh Kumar Garg')
+        self.assertIsNone(self.metadata['Requires-Dist'])
+        self.assertIn('MIT License', self.metadata['License'])
+        with ZipFile(self.wheel) as archive:
+            license_file, = [name for name in self.wheel_names if name.endswith('/LICENSE')]
+            self.assertEqual(archive.read(license_file), (self.root / 'LICENSE').read_bytes())
         self.assertEqual(self.metadata['Requires-Python'], '>=3.10')
         self.assertIn('Beta installation', self.metadata.get_payload())
 
     def test_source_archive(self):
         self.assertIn('README.md', self.sdist_names)
         self.assertIn('pyproject.toml', self.sdist_names)
-        self.assertIn('constraints-build.txt', self.sdist_names)
+        self.assertIn('CHANGELOG.md', self.sdist_names)
+        self.assertIn('LICENSE', self.sdist_names)
+        self.assertIn('docs/methods.md', self.sdist_names)
         self.assertIn('MANIFEST.in', self.sdist_names)
         self.assertIn('optional_plugin/asysia.py', self.sdist_names)
         self.assertIn('asysia_inventory/baseline.py', self.sdist_names)
-        self.assertIn('tests/test_packaging.py', self.sdist_names)
-        self.assertFalse(any(name.startswith('integration_test/')
-                              for name in self.sdist_names))
+        self.assertFalse(any(name.startswith(('tests/', 'integration_test/'))
+                             for name in self.sdist_names))
+        self.assertEqual({name for name in self.sdist_names if name.endswith('.py')},
+                         {name.replace('asysia_inventree_plugin/', 'optional_plugin/')
+                          for name in self.wheel_names if name.endswith('.py')})
 
     def test_distributions_exclude_sensitive_files(self):
         for name in sorted(self.wheel_names | self.sdist_names):
             with self.subTest(name=name):
                 self.assertIsNone(SENSITIVE_NAME.search(name))
+
+    def test_release_content_excludes_private_configuration(self):
+        forbidden = (b'ASYSIA_336_', b'ASYSIA_FIXTURE_PROJECT', b'ASY-336-C', b'ASY-315-C',
+                     b'force_authenticate', b'is_superuser', b'asysia_admin', b'asysia_denied',
+                     b'asysia_test', b'TEST_DB_PASSWORD', b'TEST_ADMIN_PASSWORD',
+                     b'integration_test/', b'fixture_wsgi', b'RELEASE_CANARY',
+                     b'StaticSnapshotSource', b'synthetic_lead_time', b'BEGIN PRIVATE KEY')
+        with ZipFile(self.wheel) as wheel, tarfile.open(self.sdist) as archive:
+            data = [wheel.read(name) for name in wheel.namelist()]
+            data.extend(archive.extractfile(item).read() for item in archive if item.isfile())
+        for marker in forbidden:
+            with self.subTest(marker=marker):
+                self.assertFalse(any(marker in content for content in data))
+
+    def test_clean_install_and_rebuild_from_sdist(self):
+        base = self.dist.parent
+        env = dict(os.environ, PIP_NO_INDEX='1', PIP_DISABLE_PIP_VERSION_CHECK='1',
+                   PIP_CONFIG_FILE=os.devnull, SOURCE_DATE_EPOCH='1704067200')
+        env.pop('PYTHONPATH', None)
+
+        def run(*args):
+            result = subprocess.run(args, cwd=base, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        rebuilt = base / 'rebuilt'
+        run(sys.executable, '-I', '-m', 'pip', 'wheel', '--no-index', '--no-cache-dir',
+            '--no-build-isolation', '--no-deps', '-w', rebuilt, self.sdist)
+        wheel, = rebuilt.glob('*.whl')
+        with ZipFile(self.wheel) as direct, ZipFile(wheel) as indirect:
+            self.assertEqual(set(direct.namelist()), set(indirect.namelist()))
+            for name in direct.namelist():
+                self.assertEqual(direct.read(name), indirect.read(name), name)
+
+        smoke = base / 'smoke.py'
+        shutil.copyfile(self.root / 'tests' / 'installed_smoke.py', smoke)
+        for index, artifact in enumerate((self.wheel, wheel)):
+            target = base / f'clean-{index}'
+            run(sys.executable, '-I', '-m', 'venv', target)
+            python = target / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+            run(python, '-I', '-m', 'pip', 'install', '--no-index', '--no-deps',
+                '--no-cache-dir', artifact)
+            run(python, '-I', '-m', 'pip', 'check')
+            run(python, '-I', smoke)
 
     def test_all_packaged_python_sources_parse(self):
         sources = [
