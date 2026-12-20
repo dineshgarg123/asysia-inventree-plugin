@@ -105,25 +105,49 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(self.call().status_code, 404)
 
     def test_incomplete_or_invalid_inputs(self):
-        for kwargs in (dict(history=()), dict(lead=None), dict(lead=-1)):
+        for kwargs in (dict(history=()), dict(lead=None), dict(lead=-1),
+                       dict(history=(2, 2), lead=16)):
             self.provide(**kwargs)
             self.assertEqual(self.call().status_code, 422)
         self.provide()
         self.assertEqual(self.call('projection').status_code, 422)
 
     def test_prediction(self):
-        self.provide()
+        self.provide(history=(0,) * 28 + (15, 10))
         result = self.call()
         self.settings.ASYSIA_AUTHORIZED_SNAPSHOT.assert_called_once_with(self.request.user, 4)
         self.assertEqual(result.status_code, 200)
-        self.assertEqual(result.data['suggested_order_qty'], 1)
+        self.assertEqual(result.data['part_id'], 4)
+        self.assertEqual(result.data['on_hand'], 3)
+        self.assertEqual(result.data['historical_daily_demand'], [0] * 28 + [15, 10])
+        self.assertEqual(result.data['lead_time_days'], 2)
+        self.assertEqual(result.data['baseline_safety_stock'], 8)
+        self.assertEqual(result.data['predictive_safety_stock'], 14)
+        self.assertEqual(result.data['confidence'], 'low')
+        self.assertTrue(result.data['assumptions'])
         self.assertEqual(result.headers['Cache-Control'], 'private, no-store')
 
+    def test_insufficient_history_is_rejected(self):
+        self.provide()
+        result = self.call()
+        self.assertEqual(result.status_code, 422)
+        self.assertEqual(result.data['detail'], 'Insufficient demand history')
+        self.assertEqual(result.data['history_days'], 2)
+        self.assertNotIn('predictive_safety_stock', result.data)
+
     def test_projection_only(self):
-        self.provide(horizon=(InventoryPeriod(self.day, 5),))
+        self.provide(history=(5,) * 7, horizon=(InventoryPeriod(self.day, 5),))
         self.assertEqual(self.call('projection').data, {
-            'part_id': 4, 'as_of': self.day, 'first_stockout_date': self.day,
+            'part_id': 4, 'as_of': self.day, 'on_hand': 3,
+            'lead_time_days': 2, 'history_days': 7,
+            'first_stockout_date': self.day,
             'projected_balance': ((self.day, -2.0),),
+            'assumptions': (
+                'Complete consecutive daily observations with a fixed lead time.',
+                'Target is cycle service probability. Future demand resembles the observed period.',
+                'Safety stock is rounded up to whole units. Overlapping windows are dependent.',
+                'Projection uses supplied periods only, with receipts before demand.',
+            ),
         })
 
     def test_synthetic_fixture_through_both_handlers(self):
@@ -143,16 +167,26 @@ class PluginTests(unittest.TestCase):
             run_path(str(Path(__file__).resolve().parents[1] / 'integration_test' / 'fixture_wsgi.py'))
         self.request.user = SimpleNamespace(is_active=True, is_superuser=True,
                                             username='asysia_admin')
-        expected = dict(part_id=4, as_of=self.day, first_stockout_date=date(2026, 12, 22),
+        expected = dict(part_id=4, as_of=self.day, on_hand=8.0, lead_time_days=2, history_days=7,
+                        first_stockout_date=date(2026, 12, 22),
                         projected_balance=((date(2026, 12, 21), 3),
                                            (date(2026, 12, 22), -2),
-                                           (date(2026, 12, 23), 13)))
+                                           (date(2026, 12, 23), 13)),
+                        assumptions=(
+                            'Complete consecutive daily observations with a fixed lead time.',
+                            'Target is cycle service probability. Future demand resembles the observed period.',
+                            'Safety stock is rounded up to whole units. Overlapping windows are dependent.',
+                            'Projection uses supplied periods only, with receipts before demand.',
+                        ))
         projected = self.call('projection')
         self.assertEqual(projected.status_code, 200)
         self.assertEqual(projected.data, expected)
-        self.assertEqual(self.call().data, dict(expected, average_daily_demand=5,
-                         conventional_safety_stock=0, reorder_point=10,
-                         reorder_suggested=True, suggested_order_qty=2))
+        prediction = self.call().data
+        for key, value in expected.items():
+            self.assertEqual(prediction[key], value)
+        self.assertEqual(prediction['baseline_safety_stock'], 0)
+        self.assertEqual(prediction['predictive_safety_stock'], 0)
+        self.assertEqual(prediction['confidence'], 'low')
         part.get_stock_count.assert_called_with(include_variants=False)
         model.objects.filter.assert_called_with(pk=4, IPN='ASY-315-C')
         self.assertEqual(part.get_stock_count.call_count, 2)
@@ -173,32 +207,27 @@ class PluginTests(unittest.TestCase):
 
     def test_variable_demand_and_shortfall(self):
         # Population sigma=5. ceil(1.65 * 5 * sqrt(2)) = 12.
-        self.provide(history=(0, 10), horizon=(InventoryPeriod(self.day, 5),))
+        self.provide(history=(0, 10) * 15, horizon=(InventoryPeriod(self.day, 5),))
         data = self.call().data
-        self.assertEqual(data['average_daily_demand'], 5)
-        self.assertEqual(data['conventional_safety_stock'], 12)
-        self.assertEqual(data['reorder_point'], 22)
-        self.assertEqual(data['suggested_order_qty'], 19)
+        self.assertEqual(data['baseline_safety_stock'], 12)
+        self.assertEqual(data['predictive_safety_stock'], 0)
         self.assertEqual(data['first_stockout_date'], self.day)
 
     def test_delayed_receipt(self):
         from datetime import timedelta
         days = [self.day + timedelta(days=i) for i in range(4)]
         for arrival, balances in [(2, [-2, -7, 8, 3]), (3, [-2, -7, -12, 3])]:
-            self.provide(history=(5,), horizon=tuple(
+            self.provide(history=(5,) * 30, horizon=tuple(
                 InventoryPeriod(day, 5, 20 if i == arrival else 0)
                 for i, day in enumerate(days)))
             for endpoint in self.routes:
                 data = self.call(endpoint).data
                 self.assertEqual(data['projected_balance'], tuple(zip(days, balances)))
                 self.assertEqual(data['first_stockout_date'], days[0])
-            self.assertEqual(self.call().data['suggested_order_qty'], 7)
 
     def test_zero_demand(self):
-        self.provide(history=(0, 0), horizon=(InventoryPeriod(self.day, 0),))
+        self.provide(history=(0,) * 30, horizon=(InventoryPeriod(self.day, 0),))
         data = self.call().data
         self.assertEqual(data['projected_balance'], ((self.day, 3),))
         self.assertIsNone(data['first_stockout_date'])
-        self.assertFalse(data['reorder_suggested'])
-        for key in ('conventional_safety_stock', 'reorder_point', 'suggested_order_qty'):
-            self.assertEqual(data[key], 0)
+        self.assertEqual(data['predictive_safety_stock'], 0)

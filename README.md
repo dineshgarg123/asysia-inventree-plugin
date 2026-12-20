@@ -66,13 +66,26 @@ The [InvenTree part serializer](https://github.com/inventree/InvenTree/blob/mast
 
 ## Optional plugin
 
-`optional_plugin/asysia.py` uses the [InvenTree URLs mixin](https://docs.inventree.org/en/stable/plugins/mixins/urls/) and Django REST Framework host authentication. GET routes under `/plugin/asysia-inventory/parts/<part_id>/` are `prediction/` for the conventional baseline and `projection/` for balances and first stockout.
+`optional_plugin/asysia.py` uses the [InvenTree URLs mixin](https://docs.inventree.org/en/stable/plugins/mixins/urls/) and Django REST Framework host authentication. GET routes under `/plugin/asysia-inventory/parts/<part_id>/` are `prediction/` for the conventional-versus-empirical comparison and `projection/` for balances and first stockout. The existing authenticated routes are extended; no duplicate endpoints are added.
 
-The host must configure a read-only Django setting callable `ASYSIA_AUTHORIZED_SNAPSHOT(user, part_id)`. Enforce part and location permissions there and return None for denied or missing parts (404). Return a PartSnapshot with verified inputs for authorized users. An absent provider yields 503. Missing demand history or lead time yields 422, as does a missing horizon for projection.
+The host must configure a read-only Django setting callable `ASYSIA_AUTHORIZED_SNAPSHOT(user, part_id)`. Enforce part and location permissions there and return None for denied or missing parts (404). Return a PartSnapshot with verified historical demand, on-hand inventory, fixed lead time and optional horizon for authorized users. An absent provider yields 503. Missing or insufficient demand history, unknown lead time and a missing projection horizon yield 422. Failed reads never become a zero-demand series.
 
 The local pyproject.toml declares the [inventree_plugins entry point](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/plugin/_internal/helpers.py). Package discovery, activation and [custom plugin URLs](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/plugin/urls.py) must be enabled on the host, including ENABLE_PLUGINS_URL. The views inherit InvenTree’s default DRF authentication and [permissions](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/InvenTree/permissions.py) and declare stock.view for role and OAuth scope checks. Retain the host defaults. The provider remains responsible for part access and location filtering.
 
-Responses use DRF rendering of baseline result dictionaries, with dates serialized as ISO strings in JSON. No model writes or input serializers are involved. The mocked tests exercise entry point loading via a package alias and inspect view configuration. They do not execute the host registry, authentication, permission checks, renderer or Django routing. Before deployment, pin a compatible host version and verify those behaviors and rate limits in a disposable installation. Patent specification and licensing review remain separate pending work.
+Responses use DRF rendering of result dictionaries, with dates serialized as ISO strings in JSON. `prediction/` reports current inventory, the ordered daily demand observations, lead time, baseline safety stock, predictive safety stock, service level, confidence, indicators, assumptions and projected balances. `projection/` returns the same scoped inventory context with balances and first stockout. No model writes or input serializers are involved. The mocked tests exercise entry point loading via a package alias and inspect view configuration. They do not execute the host registry, authentication, permission checks, renderer or Django routing. Before deployment, pin a compatible host version and verify those behaviors and rate limits in a disposable installation. Patent specification and licensing review remain separate pending work.
+
+### Stream A host wiring
+
+`integration_test/history_provider.py` connects the authorized history extractor to the existing plugin provider without exposing raw audit pages. The grant callable must enforce user, part, location, lead time and retention before returning a `HistoryScope` whose snapshot has no preseeded demand. The read client or client factory must be server-side and read-only.
+
+```python
+from integration_test.history_provider import authorized_snapshot_provider
+
+settings.ASYSIA_AUTHORIZED_SNAPSHOT = authorized_snapshot_provider(
+    grant=grant_for_user, client=read_client_factory, days=30, zone='UTC')
+```
+
+The offline Stream A test drives this wiring through paginated audit responses, a bounded HTTP 429 retry, a location-filtered grant, denial, unknown lead time and insufficient history. It asserts that denied and lead-time-failed requests perform no audit reads and that write methods are rejected.
 
 ## Historical demand from InvenTree 1.7.7
 
@@ -153,7 +166,7 @@ Handle PermissionError as denied access, HistoryUnavailable as unavailable obser
 
 ## Standalone predictive safety stock
 
-The working tree includes a read-only empirical model in `asysia_inventory/predictive.py`. It accepts a PartSnapshot directly. Use the authorized history provider described above and supply a verified fixed lead time in whole days. The engine has no network or database access. The existing plugin endpoints still use the conventional baseline.
+The working tree includes a read-only empirical model in `asysia_inventory/predictive.py`. It accepts a PartSnapshot directly. Use the authorized history provider described above and supply a verified fixed lead time in whole days. The engine has no network or database access. The existing plugin endpoints call it and report its conventional baseline alongside the empirical safety stock.
 
 ```python
 from asysia_inventory.predictive import EmpiricalSafetyStockEngine, SafetyStockEngine
@@ -253,4 +266,4 @@ Each day processes opening stock, supplier receipts, backorder settlement, custo
 | delayed | predictive | 0.90 | 0.96 | 2 | 6.70 | 21.10 | 5 |
 | delayed | optimized | 0.90 | 0.96 | 2 | 6.70 | 21.10 | 5 |
 
-Cycle service is the share of simulated days with no unmet demand or carried backorders. Unit fill counts eventual service, including backorders settled by later receipts, so it can exceed cycle service. These are synthetic, seed-dependent results, not a performance guarantee. The working tree suite passed 153 offline tests with no Docker, database, network or ERP access.
+Cycle service is the share of simulated days with no unmet demand or carried backorders. Unit fill counts eventual service, including backorders settled by later receipts, so it can exceed cycle service. These are synthetic, seed-dependent results, not a performance guarantee. The working tree suite passed 159 offline tests with no Docker, database, network or ERP access.

@@ -61,12 +61,21 @@ try:
         for verb in ('POST', 'PUT', 'PATCH', 'DELETE'):
             check(path, (405,), admin, verb)
         actual = check(path, (200,), admin)
-        target = expected.copy()
         if path == prediction:
-            target.update(average_daily_demand=5, conventional_safety_stock=0,
-                          reorder_point=10, reorder_suggested=True, suggested_order_qty=2)
-        if actual != target:
-            raise RuntimeError(f'{path} expected {target!r}, received {actual!r}')
+            required = dict(expected, on_hand=8, lead_time_days=2, history_days=7,
+                            baseline_safety_stock=0, predictive_safety_stock=0)
+            for key, value in required.items():
+                if actual.get(key) != value:
+                    raise RuntimeError(f'{path} expected {key}={value!r}, received {actual.get(key)!r}')
+            if actual.get('confidence') not in ('low', 'moderate'):
+                raise RuntimeError(f'{path} unexpected confidence {actual.get("confidence")!r}')
+            if not actual.get('assumptions'):
+                raise RuntimeError('missing assumptions')
+        else:
+            required = dict(expected, on_hand=8, lead_time_days=2, history_days=7)
+            for key, value in required.items():
+                if actual.get(key) != value:
+                    raise RuntimeError(f'{path} expected {key}={value!r}, received {actual.get(key)!r}')
         print(path, json.dumps(actual, sort_keys=True))
     if float(check(detail, (200,), admin)['in_stock']) != 8:
         raise RuntimeError('Inventory changed during verification')
