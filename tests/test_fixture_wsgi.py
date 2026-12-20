@@ -1,0 +1,234 @@
+"""Offline Gunicorn provider through the real history, pagination and plugin code."""
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import runpy
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, call, patch
+from urllib.parse import parse_qs, urlsplit
+
+from asysia_inventory.inventree_adapter import AuthorizedSnapshot
+from integration_test import demand_fixture as fixture
+from tests.test_plugin import PluginFixture
+from tests.test_stream_a_integration import END, allocation, audit_event, drf_reply
+
+
+class HistoricalWSGITests(PluginFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.user = self.request.user
+        self.user.username = 'asysia_admin'
+        self.user.is_superuser = True
+        self.part = Mock(pk=4, IPN=fixture.IPN, creation_date=END)
+        self.part.name = fixture.MARK
+        self.parts = Mock()
+        self.parts.objects.filter.side_effect = self.lookup_part
+        self.locations = {fixture.MAIN: 9, fixture.SECOND: 10}
+        stock = Mock()
+        stock.objects.get.side_effect = lambda name: SimpleNamespace(pk=self.locations[name])
+        self.balances = {9: 100, 10: 20}
+        self.part.stock_entries.side_effect = self.stock_entries
+        self.cursor = Mock()
+        self.cursor.fetchone.return_value = ('asysia_test', 'asysia_test')
+        self.connection = Mock(vendor='postgresql', in_atomic_block=False,
+                               settings_dict=dict(HOST='db', PORT='5432', NAME='asysia_test',
+                                                  USER='asysia_test'))
+        self.connection.cursor.side_effect = lambda: nullcontext(self.cursor)
+        self.connection.get_autocommit.return_value = True
+        self.events = [audit_event(1, 21, 15, '2025-04-01'),
+                       audit_event(2, 22, 10, '2025-04-01')]
+        self.allocations = [allocation(1, 21, 15, '2025-03-30'),
+                            allocation(2, 22, 10, '2025-03-31')]
+        self.audit = Mock()
+        self.audit.objects.values_list.return_value.get.return_value = datetime(
+            2025, 4, 1, 12, tzinfo=timezone.utc)
+        serializer = Mock()
+        serializer.return_value.fields = {
+            'timestamp': SimpleNamespace(to_representation=lambda dt: dt.strftime('%Y-%m-%dT%H:%M:%SZ'))}
+        self.factory = Mock()
+        self.factory.get.side_effect = lambda path, **kwargs: SimpleNamespace(path=path)
+        self.dispatches = []
+        modules = {
+            'InvenTree.wsgi': SimpleNamespace(application=object()),
+            'django.conf': SimpleNamespace(settings=self.settings),
+            'django.utils.timezone': SimpleNamespace(localdate=lambda: self.day),
+            'django.db': SimpleNamespace(connection=self.connection,
+                                         transaction=SimpleNamespace(atomic=nullcontext)),
+            'part.models': SimpleNamespace(Part=self.parts),
+            'stock.models': SimpleNamespace(StockLocation=stock),
+            'audit.models': SimpleNamespace(AuditLogEntry=self.audit),
+            'audit.serializers': SimpleNamespace(AuditLogEntrySerializer=serializer),
+            'django.urls': SimpleNamespace(resolve=lambda path: SimpleNamespace(
+                func=self.dispatch, args=(), kwargs={})),
+            'rest_framework.test': SimpleNamespace(
+                APIRequestFactory=lambda: self.factory,
+                force_authenticate=lambda request, user: setattr(request, 'user', user)),
+        }
+        directory = Path(__file__).resolve().parents[1] / 'integration_test'
+        for context in (patch.dict(sys.modules, modules),
+                        patch.object(sys, 'path', [str(directory), *sys.path]),
+                        patch.dict(os.environ, ASYSIA_FIXTURE_PROJECT=fixture.PROJECT,
+                                   ASYSIA_336_VERIFIED_LEAD_DAYS='2')):
+            context.start()
+            self.addCleanup(context.stop)
+        os.environ.pop('ASYSIA_336_TEST_LEAD_DAYS', None)
+        os.environ.pop('COMPOSE_PROJECT_NAME', None)
+        runpy.run_path(str(directory / 'fixture_wsgi.py'))
+        self.provider = self.settings.ASYSIA_AUTHORIZED_SNAPSHOT
+
+    def lookup_part(self, **filters):
+        match = all(getattr(self.part, key) == value for key, value in filters.items())
+        return SimpleNamespace(first=lambda: self.part if match else None)
+
+    def stock_entries(self, *, location, include_variants, in_stock):
+        self.assertFalse(include_variants)
+        self.assertTrue(in_stock)
+        return [SimpleNamespace(location_id=location.pk, part_id=4,
+                                quantity=self.balances[location.pk])]
+
+    def dispatch(self, request):
+        self.assertIs(request.user, self.user)
+        url = urlsplit(request.path)
+        self.dispatches.append(url.path)
+        query = parse_qs(url.query)
+        if url.path == '/api/audit/':
+            self.assertEqual(query['model_id'], ['4'])
+            self.assertEqual(query['min_date'], ['2025-02-28'])
+            rows = self.events
+        else:
+            self.assertEqual(url.path, '/api/order/so-allocation/')
+            self.assertEqual(query['part'], ['4'])
+            rows = self.allocations
+        return drf_reply(200, data=dict(results=rows, count=len(rows), next=None))
+
+    def test_scoped_verified_history_and_read_only_projection(self):
+        grant = self.provider(self.user, 4)
+        self.assertIsInstance(grant, AuthorizedSnapshot)
+        self.assertIs(grant.user, self.user)
+        self.assertEqual(grant.locations, frozenset({9, 10}))
+        self.assertEqual(grant.snapshot.as_of, END)
+        self.assertEqual(grant.snapshot.historical_daily_demand, (0,) * 28 + (15, 10))
+        self.assertEqual(self.cursor.execute.call_args_list, [
+            call('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'),
+            call('SELECT current_database(), current_user')])
+        self.part.get_stock_count.assert_not_called()
+        for period in grant.snapshot.scheduled_horizon:
+            self.assertEqual(period.scheduled_receipts, 0)
+            self.assertAlmostEqual(period.demand, 25 / 30)
+        for route in self.routes:
+            result = self.call(route)
+            self.assertEqual(result.status_code, 200)
+            data = result.data
+            self.assertEqual((data['on_hand'], data['history_days'], data['lead_time_days']),
+                             (120, 30, 2))
+            self.assertEqual(data['projected_balance'], (
+                (END + timedelta(days=1), 119.166667), (END + timedelta(days=2), 118.333333)))
+            self.assertIsNone(data['first_stockout_date'])
+            if route == 'prediction':
+                self.assertEqual(sum(data['historical_daily_demand']), 25)
+                self.assertEqual((data['baseline_safety_stock'], data['predictive_safety_stock']),
+                                 (8, 14))
+        self.assertEqual(self.dispatches, ['/api/audit/', '/api/order/so-allocation/'] * 3)
+
+    def test_denial_and_wrong_methods_precede_reads(self):
+        for flag in ('is_authenticated', 'is_active', 'is_superuser', 'username'):
+            with patch.object(self.user, flag, False):
+                self.assertIsNone(self.provider(self.user, 4))
+        for method in ('POST', 'PATCH', 'PUT', 'DELETE'):
+            self.request.method = method
+            for route in self.routes:
+                self.assertEqual(self.call(route).status_code, 405)
+        self.parts.objects.filter.assert_not_called()
+        self.assertIsNone(self.provider(self.user, 8))
+        self.part.name = 'collision'
+        self.request.method = 'GET'
+        self.assertEqual(self.call().status_code, 404)
+        self.part.stock_entries.assert_not_called()
+        self.factory.get.assert_not_called()
+
+    def test_verified_lead_required_and_controls_horizon(self):
+        for value in (None, '', '0', '-1', '1.5', '16', 'true'):
+            if value is None:
+                del os.environ['ASYSIA_336_VERIFIED_LEAD_DAYS']
+            else:
+                os.environ['ASYSIA_336_VERIFIED_LEAD_DAYS'] = value
+            self.assertEqual(self.call().status_code, 422)
+        self.factory.get.assert_not_called()
+        os.environ['ASYSIA_336_VERIFIED_LEAD_DAYS'] = '15'
+        self.assertEqual(len(self.call('projection').data['projected_balance']), 15)
+
+    def enable_synthetic(self):
+        del os.environ['ASYSIA_336_VERIFIED_LEAD_DAYS']
+        os.environ['ASYSIA_336_TEST_LEAD_DAYS'] = '2'
+        os.environ['COMPOSE_PROJECT_NAME'] = fixture.PROJECT
+
+    def test_synthetic_label_on_both_routes_only_in_test_mode(self):
+        verified = {route: self.call(route).data for route in self.routes}
+        self.enable_synthetic()
+        for route in self.routes:
+            result = self.call(route)
+            self.assertEqual(result.status_code, 200)
+            label, *rest = result.data['assumptions']
+            self.assertIn('Synthetic supplier lead time of 2 days', label)
+            self.assertIn('does not represent observed supplier performance', label)
+            self.assertEqual(dict(result.data, assumptions=tuple(rest)), verified[route])
+            self.assertFalse(any('synthetic' in line.lower() for line in verified[route]['assumptions']))
+        self.events.clear()
+        self.assertEqual(self.call().status_code, 422)
+
+    def test_synthetic_mode_requires_explicit_isolated_project(self):
+        self.enable_synthetic()
+        for project in (None, '', 'other', fixture.PROJECT + ' '):
+            with patch.dict(os.environ):
+                if project is None:
+                    del os.environ['ASYSIA_FIXTURE_PROJECT']
+                else:
+                    os.environ['ASYSIA_FIXTURE_PROJECT'] = project
+                for route in self.routes:
+                    self.assertEqual(self.call(route).status_code, 404)
+        os.environ['COMPOSE_PROJECT_NAME'] = 'other'
+        self.assertEqual(self.call().status_code, 404)
+        self.cursor.execute.assert_not_called()
+        self.part.stock_entries.assert_not_called()
+        self.factory.get.assert_not_called()
+
+    def test_synthetic_lead_is_exactly_two_and_excludes_verified_setting(self):
+        for value in ('2', '', 'invalid'):
+            with patch.dict(os.environ, ASYSIA_336_TEST_LEAD_DAYS=value):
+                self.assertEqual(self.call().status_code, 422)
+        self.enable_synthetic()
+        with patch.dict(os.environ, ASYSIA_336_VERIFIED_LEAD_DAYS=''):
+            self.assertEqual(self.call().status_code, 422)
+        for value in ('', '0', '-2', '1', '3', '02', '2 ', '2.0', 'true'):
+            os.environ['ASYSIA_336_TEST_LEAD_DAYS'] = value
+            self.assertEqual(self.call().status_code, 422)
+        self.part.stock_entries.assert_not_called()
+        self.factory.get.assert_not_called()
+
+    def test_invalid_isolation_or_location_fails_closed(self):
+        with patch.dict(os.environ, ASYSIA_FIXTURE_PROJECT='other'):
+            self.assertEqual(self.call().status_code, 404)
+        with patch.object(self.connection, 'in_atomic_block', True):
+            self.assertEqual(self.call().status_code, 404)
+        self.cursor.execute.assert_not_called()
+        self.cursor.fetchone.return_value = ('other', 'asysia_test')
+        self.assertEqual(self.call().status_code, 503)
+        self.cursor.fetchone.return_value = ('asysia_test', 'asysia_test')
+        self.locations[fixture.SECOND] = 9
+        self.assertEqual(self.call().status_code, 404)
+        self.locations[fixture.SECOND] = 10
+        self.balances[10] = 19
+        self.assertEqual(self.call().status_code, 422)
+        self.factory.get.assert_not_called()
+
+    def test_source_drift_never_substitutes_expected_history(self):
+        self.events[0]['changes']['location'] = [999, None]
+        self.assertEqual(self.call().status_code, 422)
+        self.events[0]['changes']['location'] = [9, None]
+        self.events[0]['deltas']['quantity'] = self.allocations[0]['quantity'] = 14
+        self.assertEqual(self.call('projection').status_code, 422)
+        self.events.clear()
+        self.assertEqual(self.call().status_code, 422)

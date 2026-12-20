@@ -20,6 +20,7 @@ class PartSnapshot:
     historical_daily_demand: tuple[float, ...]
     scheduled_horizon: tuple[InventoryPeriod, ...]
     lead_time_days: int | None
+    synthetic_lead_time: bool = False
 
 @dataclass(frozen=True)
 class AuthorizedSnapshot:

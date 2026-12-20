@@ -66,3 +66,162 @@ The [1.7.7 audit view](https://github.com/inventree/InvenTree/blob/1.7.7/src/bac
 Previously, N audit rows generated 5N audit requests and eight allocation requests as the admin. The fixture now uses the adapter's 100-row page size and reuses successful admin pages by full URL within one verification only. It still runs authorization and location filtering for each calculation. Expect two admin requests when both datasets fit on one page, plus four independent anonymous and denied-user checks. The runner reports configured rates and request attempts. Multi-page behavior is checked offline.
 
 Only fixture GETs retry HTTP 429. There are at most two retries per GET and five seconds of cumulative sleep across all probes and pages. Retry-After accepts seconds or an HTTP date. Missing or malformed values use one then two seconds. If the requested wait exceeds the remaining budget, the fixture fails immediately instead of retrying early while holding the transaction open. No account change, cache flush, throttle override or transaction replay occurs. After a failure, review the error and wait for the stated cooldown before any separately approved rerun.
+
+## Steps 4.04 and 4.07 — Isolated ASY-336-C provider
+
+Use this section alone after separate deployment approval. The existing project must already have the active beta plugin, its AuthorizedSnapshot contract, the original seed and the verified 3.36 fixture. Do not run start.sh, seed.py, apply-336 or verify.py for this step. The older verifier creates tokens and attempts writes.
+
+Only the authenticated active fixture superuser `asysia_admin` may read the marked part `ASY-336-C` / `ASYSIA-336-v1`. The two named locations must resolve uniquely to distinct IDs. The grant sums exact-part in-stock rows in main (100) and secondary (20). The legacy ASY-315-C simulation remains separate. All other parts are denied.
+
+The configured project, PostgreSQL connection identity and fresh transaction are checked. The historical reads run in a repeatable-read, read-only transaction. The existing in-process DRF fixture GETs reuse the already authenticated user via force_authenticate. They do not authenticate a second token or propagate outer token scopes. Keep this bridge confined to the isolated test admin. It validates stored timestamps against the serializer for the authorized audit rows. The 30 complete UTC days before the part creation date D include completed shipments on D−2 and D−1. The provider checks the extracted series against the known fixture. Missing evidence or drift cannot fall back to synthetic demand.
+
+### Step 4.07 lead-time modes
+
+Choose exactly one setting in the web process. Setting both, even if one is empty, fails with HTTP 422. There is no default. Neither shipment offsets nor the legacy scenario establish supplier performance.
+
+- **Synthetic test mode** uses only `ASYSIA_336_TEST_LEAD_DAYS=2`. Only the literal string `2` is accepted. The fixed two days are a test input. Do not use them to evaluate supplier performance or make replenishment decisions. The historical demand, balances and permissions still come from the isolated fixture. Prediction and projection both start their assumptions with “Synthetic supplier lead time of 2 days for isolated testing only. This value does not represent observed supplier performance.”
+- **Verified mode** uses only `ASYSIA_336_VERIFIED_LEAD_DAYS`. Obtain independent evidence before setting this operator attestation. The fixture records no verified lead. Supply a whole number from 1 through 15 without spaces or leading zeros. Longer leads need more than the 30 available days for two cycles.
+
+The test override derives `ASYSIA_FIXTURE_PROJECT` from Compose’s effective project name. The provider requires exactly `asysia-inventree-test` and rejects a conflicting in-process `COMPOSE_PROJECT_NAME` in synthetic mode. A missing or wrong project denies the historical route before the transaction. This is a trusted deployment setting. The WSGI process does not inspect Docker metadata. Check the actual project label before deployment.
+
+**Projection assumption.** From D+1 through D+lead, consume the observed arithmetic daily mean including zero days (25/30 units), with zero scheduled receipts. This is a repeatable fixture scenario anchored at D. The 50-unit historical receipt is already in stock. No future delivery is implied. Expected day i balance is 120 − i × 25/30 rounded to six places. No stockout occurs in this horizon.
+
+### Controlled deployment commands
+
+Run these Bash commands from the repository root on the approved local Docker host only. Confirm the local context, existing project services, running image and permissions before continuing. Use a quiet instance. Keep the checkout unchanged while mounted. Pinning the app image and production deployment are outside this check.
+
+```bash
+set -euo pipefail
+test "$(git branch --show-current)" = beta/merge
+cd integration_test
+test -f .env
+test -z "${DOCKER_HOST:-}"
+docker context inspect --format '{{.Endpoints.docker.Host}}' | grep -E '^unix://'
+project=asysia-inventree-test
+compose=(docker compose -p "$project" -f compose.yaml)
+"${compose[@]}" ps
+web=$("${compose[@]}" ps -q web)
+test -n "$web"
+test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$web")" = "$project"
+test "$(docker inspect -f '{{.Config.Image}}' "$web")" = asysia-inventree-test-local:1.7.7
+"${compose[@]}" exec -T web python -B -c 'from asysia_inventory.inventree_adapter import AuthorizedSnapshot, valid_locations'
+```
+
+After confirming the existing host matches, run in the same shell. Choose one of the following two deployment blocks. Both mount three reviewed fixture files and the core package read-only under /opt/checks so the provider and prediction engine agree on the synthetic flag. Only web is recreated. No build, dependency installation, migrations, credential creation or reseeding is required. Service interruption is expected.
+
+```bash
+unset ASYSIA_336_VERIFIED_LEAD_DAYS
+export ASYSIA_336_TEST_LEAD_DAYS=2
+"${compose[@]}" -f compose.336-test.yaml up -d --no-deps --no-build --pull never --force-recreate web
+"${compose[@]}" ps web
+```
+
+The block above enables **synthetic test mode**. For **verified mode only**, use the following block instead, with no synthetic overlay.
+
+```bash
+unset ASYSIA_336_TEST_LEAD_DAYS
+read -r -p 'Verified ASY-336-C lead in whole days: ' ASYSIA_336_VERIFIED_LEAD_DAYS
+[[ $ASYSIA_336_VERIFIED_LEAD_DAYS =~ ^([1-9]|1[0-5])$ ]] || exit 1
+export ASYSIA_336_VERIFIED_LEAD_DAYS
+"${compose[@]}" -f - up -d --no-deps --no-build --pull never --force-recreate web <<'YAML'
+services:
+  web:
+    environment:
+      ASYSIA_FIXTURE_PROJECT: "${COMPOSE_PROJECT_NAME:?Explicit Compose project required}"
+      ASYSIA_336_VERIFIED_LEAD_DAYS: "${ASYSIA_336_VERIFIED_LEAD_DAYS:?Verified lead required}"
+    volumes:
+      - ./fixture_wsgi.py:/opt/checks/fixture_wsgi.py:ro
+      - ./history_provider.py:/opt/checks/history_provider.py:ro
+      - ./demand_fixture.py:/opt/checks/demand_fixture.py:ro
+      - ../asysia_inventory:/opt/checks/asysia_inventory:ro
+YAML
+"${compose[@]}" ps web
+```
+
+### Authenticated GET-only verification
+
+Wait for the existing proxy and web to be ready. Use the same terminal and existing disposable test tokens. Stop if credentials or the verified part IDs and creation date are unavailable. Use the previously recorded IDs for ASY-336-C and the out-of-scope ASY-315-A assembly. The verifier connects only to IPv4 loopback, follows no redirects and prompts privately for tokens. Never use production credentials. Review host authentication side effects separately if the environment forbids even token usage metadata updates.
+
+```bash
+python3 -B - <<'PY'
+from datetime import date, timedelta
+from getpass import getpass
+from http.client import HTTPConnection
+import json
+import os
+
+part = int(getpass('ASY-336-C numeric ID: '))
+other = int(getpass('ASY-315-A numeric ID: '))
+anchor = date.fromisoformat(getpass('ASY-336-C creation date (YYYY-MM-DD): '))
+synthetic = 'ASYSIA_336_TEST_LEAD_DAYS' in os.environ
+if synthetic == ('ASYSIA_336_VERIFIED_LEAD_DAYS' in os.environ):
+    raise SystemExit('Select exactly one lead-time mode')
+lead = int(os.environ['ASYSIA_336_TEST_LEAD_DAYS' if synthetic else 'ASYSIA_336_VERIFIED_LEAD_DAYS'])
+label = ('Synthetic supplier lead time of 2 days for isolated testing only. '
+         'This value does not represent observed supplier performance.')
+admin = getpass('Existing asysia_admin token: ')
+denied = getpass('Existing asysia_denied token: ')
+if not (admin and denied and admin != denied and part > 0 and other > 0 and part != other):
+    raise SystemExit('Missing or conflicting test inputs')
+
+def check(path, token, expected):
+    headers = {'Accept': 'application/json'}
+    if token:
+        headers['Authorization'] = 'Token ' + token
+    conn = HTTPConnection('127.0.0.1', 18419, timeout=30)
+    try:
+        conn.request('GET', path, headers=headers)
+        response = conn.getresponse()
+        print(path, response.status)
+        if response.status not in expected:
+            raise SystemExit(f'Expected {expected}, stop and investigate')
+        if response.status == 200:
+            if path.startswith('/plugin/') and 'no-store' not in response.getheader('Cache-Control', ''):
+                raise SystemExit('Missing no-store')
+            return json.loads(response.read())
+    finally:
+        conn.close()
+
+detail = f'/api/part/{part}/'
+before = check(detail, admin, (200,))
+if before['IPN'] != 'ASY-336-C' or before['name'] != 'ASYSIA-336-v1' or float(before['in_stock']) != 120:
+    raise SystemExit('Unexpected fixture')
+for route in ('prediction', 'projection'):
+    path = f'/plugin/asysia-inventory/parts/{part}/{route}/'
+    check(path, None, (401,))
+    check(path, denied, (403,))
+    check(path.replace(f'/{part}/', f'/{other}/'), admin, (404,))
+    data = check(path, admin, (200,))
+    expected = dict(part_id=part, as_of=anchor.isoformat(), on_hand=120, history_days=30,
+                    lead_time_days=lead, first_stockout_date=None,
+                    projected_balance=[[(anchor + timedelta(days=i)).isoformat(),
+                                        round(120 - i * 25 / 30, 6)] for i in range(1, lead + 1)])
+    if route == 'prediction':
+        expected['historical_daily_demand'] = [0] * 28 + [15, 10]
+        if lead == 2:
+            expected.update(baseline_safety_stock=8, predictive_safety_stock=14)
+        print('Safety stocks', data['baseline_safety_stock'], data['predictive_safety_stock'])
+    for key, value in expected.items():
+        if key not in data or data[key] != value:
+            raise SystemExit(f'Check failed for {key}')
+    if not data['assumptions']:
+        raise SystemExit('Missing assumptions')
+    if synthetic and (lead != 2 or data['assumptions'][0] != label):
+        raise SystemExit('Synthetic lead disclosure missing or incorrect')
+    if not synthetic and any('synthetic' in text.lower() for text in data['assumptions']):
+        raise SystemExit('Unexpected synthetic mode')
+    print(data['assumptions'][0])
+if float(check(detail, admin, (200,))['in_stock']) != 120:
+    raise SystemExit('Stock changed')
+print('Both routes passed. Gross demand 25, stock 120.')
+PY
+```
+
+Confirm unchanged per-location and order state against the independent fixture evidence. Record redacted statuses, lead and whether it was synthetic or independently verified. Stop on any unexpected status, scope, timestamp, pagination or balance. A 503 may indicate a source failure, unsupported ordering or database mismatch. Do not reset the fixture. The authorization and GET-only method tests in the offline suite avoid live mutation probes.
+
+To restore the original web image configuration after approval, use the same shell without the override. This assumes the original deployment used only compose.yaml and the original local image is unchanged.
+
+```bash
+"${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate web
+"${compose[@]}" ps web
+```

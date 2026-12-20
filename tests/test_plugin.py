@@ -166,8 +166,8 @@ class PluginTests(PluginFixture, unittest.TestCase):
             'part.models': SimpleNamespace(Part=model),
         }
         with patch.dict(sys.modules, modules):
-            from runpy import run_path
-            run_path(str(Path(__file__).resolve().parents[1] / 'integration_test' / 'fixture_wsgi.py'))
+            from runpy import run_module
+            run_module('integration_test.fixture_wsgi')
         self.request.user = SimpleNamespace(is_authenticated=True, is_active=True, is_superuser=True,
                                             username='asysia_admin')
         expected = dict(part_id=4, as_of=self.day, on_hand=8.0, lead_time_days=2, history_days=7,

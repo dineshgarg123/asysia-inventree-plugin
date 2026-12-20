@@ -1,0 +1,11 @@
+# Opt-in overlay for the existing isolated fixture only. Never use in production.
+services:
+  web:
+    environment:
+      ASYSIA_FIXTURE_PROJECT: "${COMPOSE_PROJECT_NAME:?Explicit Compose project required}"
+      ASYSIA_336_TEST_LEAD_DAYS: "2"
+    volumes:
+      - ./fixture_wsgi.py:/opt/checks/fixture_wsgi.py:ro
+      - ./history_provider.py:/opt/checks/history_provider.py:ro
+      - ./demand_fixture.py:/opt/checks/demand_fixture.py:ro
+      - ../asysia_inventory:/opt/checks/asysia_inventory:ro

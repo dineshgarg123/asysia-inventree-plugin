@@ -162,7 +162,7 @@ def precise_audit_page(page, part_id, lookup, render, reported):
             require(isinstance(stamp, datetime) and stamp.utcoffset() is not None
                     and isinstance(raw, str) and render(stamp) == raw,
                     f'Unverified audit timestamp pk={pk} api={raw!r}')
-            if pk not in reported:
+            if reported is not None and pk not in reported:
                 print(f'Audit pk={pk} event={row.get("event_type")} api={raw!r} '
                       f'stored={stamp.isoformat()}')
                 reported.add(pk)
@@ -231,18 +231,16 @@ def fixture_client(reads, admin, normalize):
     return LocalReadClient('https://127.0.0.1:18419', 'unused')
 
 
-def verify_api(part, admin, denied):
+def api_reads(part_id, admin, *, report=False):
+    """One local GET client bound to the calling fixture identity and part."""
+
     from audit.models import AuditLogEntry
     from audit.serializers import AuditLogEntrySerializer
     from django.urls import resolve
     from rest_framework.test import APIRequestFactory, force_authenticate
-    from stock.models import StockLocation
-    from rest_framework.settings import api_settings
-
-    print("Configured API throttle rates", api_settings.DEFAULT_THROTTLE_RATES)
     factory = APIRequestFactory()
     timestamp_field = AuditLogEntrySerializer().fields['timestamp']
-    reported = set()
+    reported = set() if report else None
 
     def lookup(pk, item_id, part_id):
         return AuditLogEntry.objects.values_list('timestamp', flat=True).get(
@@ -259,7 +257,16 @@ def verify_api(part, admin, denied):
 
     reads = FixtureReads(get)
     client = fixture_client(reads, admin, lambda page: precise_audit_page(
-        page, part.pk, lookup, timestamp_field.to_representation, reported))
+        page, part_id, lookup, timestamp_field.to_representation, reported))
+    return reads, client
+
+
+def verify_api(part, admin, denied):
+    from rest_framework.settings import api_settings
+    from stock.models import StockLocation
+
+    print("Configured API throttle rates", api_settings.DEFAULT_THROTTLE_RATES)
+    reads, client = api_reads(part.pk, admin, report=True)
     for path in (f'/api/order/so-allocation/?part={part.pk}&limit=100',
                  f'/api/audit/?model_type=part.part&model_id={part.pk}&include_children=true&limit=100'):
         for user in (None, denied):
