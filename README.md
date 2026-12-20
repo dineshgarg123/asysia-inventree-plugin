@@ -1,20 +1,69 @@
 # ASYSIA Predictive Inventory Intelligence v0.1 for InvenTree
 
-Private development source package, version `0.1.0.dev0`. The plugin provides read-only conventional inventory planning. It never writes inventory or places orders. Garg’s Principle is outside this implementation.
+Private beta source distribution, version `0.1.0.dev0`. The installed distribution is `asysia-inventree-plugin`; its import packages are `asysia_inventory` and `asysia_inventree_plugin`. The plugin provides read-only conventional planning and a standalone empirical safety-stock engine. It never writes inventory or places orders. Garg’s Principle is outside this implementation.
 
 ## Installation
 
-Extract the ZIP and open its top-level directory. For offline development, run the tests below directly from the source directory. To install into a dedicated InvenTree 1.7.7 test environment, use that environment’s Python interpreter from the extracted directory.
+Extract the archive and open its top-level directory. The calculation code requires Python 3.10+ and no third-party runtime dependencies. The optional plugin needs the InvenTree, Django and DRF modules supplied by the host. This package does not install InvenTree. For offline development, run the tests directly from the source directory. To install into a dedicated InvenTree 1.7.7 test environment, use that environment’s Python interpreter:
 
 ```sh
 python -m pip install --no-deps .
 ```
 
-Install the same package for the web and worker processes. Enable plugin discovery and custom plugin URLs, activate ASYSIA Inventory, and configure the authorized snapshot provider described below. This package does not install InvenTree. For an approved fresh isolated deployment, follow [the Docker test guide](integration_test/README.md). Never use the fixture provider with real inventory.
+Install the same version for the web and worker processes. Enable plugin discovery and custom plugin URLs, activate ASYSIA Inventory, and configure the authorized snapshot provider described below. For an approved fresh isolated deployment, follow [the Docker test guide](integration_test/README.md). Never use the fixture provider with real inventory.
+
+## Compatibility and package layout
+
+The target host is InvenTree 1.7.7 on Python 3.10+. The 1.7.7 interfaces were checked against the pinned source: plugin discovery uses the `inventree_plugins` entry-point group, `UrlsMixin` reads `URLS` through `setup_urls`, custom routes are gated by the global `ENABLE_PLUGINS_URL` setting, and default DRF permissions honor `role_required = "stock.view"`. The wheel maps the source directory `optional_plugin/` to the installed import package `asysia_inventree_plugin/` and declares `asysia_inventory = asysia_inventree_plugin.asysia:AsysiaPlugin`.
+
+The wheel contains only the two import packages and distribution metadata. The source archive includes tests and documentation but excludes `integration_test/`, credentials, keys and generated databases via `MANIFEST.in`. The offline tests use host, HTTP and ORM stand-ins; they do not execute the live InvenTree registry, authentication, permission dispatch, renderer or Django routing. Those host-path checks and live JSON readings remain beta blockers in an untested installation.
+
+## Configuration
+
+Set `INVENTREE_PLUGINS_ENABLED=true` in the host environment or configuration, and enable the InvenTree global setting `ENABLE_PLUGINS_URL`. Activate the plugin with slug `asysia-inventory` in the host plugin administration. Configure a server-side Django setting named `ASYSIA_AUTHORIZED_SNAPSHOT(user, part_id)`; do not store provider code, tokens or configuration values in this distribution. Keep host defaults for DRF authentication and permissions. The web and worker processes must use the same installed version and provider configuration.
+
+## Beta installation
+
+Use a disposable or approved test environment with a current backup and a read-only API token. Record the installed version first:
+
+```sh
+python -m pip show asysia-inventree-plugin
+```
+
+Install the approved wheel or the extracted source without dependencies:
+
+```sh
+python -m pip install --no-deps /path/to/asysia_inventree_plugin-0.1.0.dev0-py3-none-any.whl
+```
+
+Or, from the extracted source directory:
+
+```sh
+python -m pip install --no-deps .
+```
+
+Confirm discovery in the target environment:
+
+```sh
+python -c 'from importlib.metadata import distribution; d = distribution("asysia-inventree-plugin"); print(d.version); print([str(e) for e in d.entry_points if e.group == "inventree_plugins"])'
+```
+
+Apply the configuration above, then reload the host processes as required by that installation. Verify with read-only requests before enabling beta users. Do not combine pip installation with the InvenTree plugin manager for the same release.
+
+## Rollback
+
+The package has no database migrations and writes no inventory records. To roll back:
+
+1. Deactivate `asysia-inventory` in the host plugin administration and reload the host so the plugin routes are unavailable.
+2. Reinstall the recorded prior version with `python -m pip install --no-deps /path/to/prior-wheel.whl`. If ASYSIA was not previously installed, use `python -m pip uninstall -y asysia-inventree-plugin`.
+3. Restore the prior values of `INVENTREE_PLUGINS_ENABLED`, `ENABLE_PLUGINS_URL` and `ASYSIA_AUTHORIZED_SNAPSHOT` if they were introduced for the beta.
+4. Confirm the old version and entry point with the metadata command above, then repeat the read-only verification. A plugin route returning 404 is expected after deactivation.
+
+Revoke any beta token that was exposed. Keep the backup; no database restore is needed for this package alone.
 
 ## Validation evidence
 
-The private v0.1 suite passed 33 tests offline, including all 25 original tests. It exercises real calculation and view code with mocked host modules, HTTP transport and stock queries. No saved live responses were available for independent comparison. Docker access was denied and loopback HTTP was unreachable during this review. Host authentication, permission dispatch and real JSON results remain unconfirmed.
+The private v0.1 suite passed 159 offline tests, including packaging, wheel, source archive and sensitive-file checks. It exercises real calculation and view code with mocked host modules, HTTP transport and stock queries. No saved live responses were available for independent comparison. No live database or container was used during this packaging review. Host authentication, permission dispatch and real JSON results remain unconfirmed.
 
 With the fixture date fixed at 2026-12-20, seven observations of five give mean 5 and population deviation 0. Safety stock is 0, the two-day reorder point is 10, and the shortage is 10 − 8 = 2. Both handlers matched the following independent expectations.
 
@@ -28,13 +77,21 @@ The first stockout is December 22. Live checks use the server’s local date. Th
 
 The suite also covers delayed receipts, zero demand, invalid quantities and missing inputs. Supply finite nonnegative Python integers or floats for quantities. MOQ is available through the Python calculation function only. A 20-unit MOQ raises a two-unit shortage to 20 and leaves a zero shortage at zero.
 
-## Run locally
+## Run locally and validate packaging
 
-Requires Python 3.10+. No third-party dependencies.
+Requires Python 3.10+. Calculation and functional tests use the standard library. Packaging tests use the setuptools/wheel build backend already declared in `pyproject.toml`; they build in a temporary directory and do not install dependencies or contact the network.
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+To build a wheel manually for transfer to the target environment:
+
+```bash
+python3 -m pip wheel --no-deps --no-build-isolation -w dist .
+```
+
+The packaging tests check the wheel import paths and entry point, source archive contents, Python metadata and exclusion of credentials, keys and generated databases. Do not publish these artifacts to a package index.
 
 ## Current calculation
 
@@ -45,6 +102,14 @@ python3 -m unittest discover -s tests -v
 - Suggested order: `max(0, reorder_point - current_on_hand)`, rounded to integer and subject to optional MOQ
 
 Assumptions: daily demand observations are complete and nonnegative, discrete stock, fixed lead time, no inbound PO netting in the reorder trigger, no service guarantee, no lead-time variance and no demand modeling beyond supplied forecasts.
+
+## Feature scope and limitations
+
+**Conventional safety stock** is the only method wired into the plugin endpoints. `prediction/` returns the buffer, reorder point and suggested order; `projection/` returns projected balances and the first stockout. It uses a fixed service factor of 1.65 in the standalone baseline, population deviation of the supplied complete daily observations and a verified fixed lead time. It does not guarantee service, model lead-time variance, net open purchase orders out of the reorder trigger, infer demand from stock changes or make any inventory or order writes. The provider owns part, location and user authorization.
+
+**Predictive safety stock** is a separate read-only Python engine in `asysia_inventory/predictive.py`; the plugin endpoints continue to use the conventional baseline. It ranks contiguous lead-time demand windows from verified historical observations at a target cycle-service level. It preserves within-window clustering, but assumes future demand resembles the supplied history and does not model trend, seasonality, censored sales or lead-time variability. It returns no buffer below seven observations or two lead-time cycles, marks small or intermittent samples as low confidence, and can still return zero when a rare spike lies above the selected percentile. Missing history, missing lead time and invalid inputs raise `ValueError`. It is not Garg’s Principle and is not a calibrated service guarantee.
+
+**Historical demand extraction** is opt-in and uses InvenTree 1.7.7 audit, stock, allocation and shipment records. It fails closed on gaps, redaction, ambiguous reversals, unknown event codes and uncertain location scope. It requires a trusted server-side grant certifying a complete window and exact permitted locations; an empty or unavailable window is never replaced with a zero series. See the detailed contract below before enabling it.
 
 ## Read-only REST adapter
 
@@ -73,6 +138,28 @@ The host must configure a read-only Django setting callable `ASYSIA_AUTHORIZED_S
 The local pyproject.toml declares the [inventree_plugins entry point](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/plugin/_internal/helpers.py). Package discovery, activation and [custom plugin URLs](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/plugin/urls.py) must be enabled on the host, including ENABLE_PLUGINS_URL. The views inherit InvenTree’s default DRF authentication and [permissions](https://github.com/inventree/InvenTree/blob/master/src/backend/InvenTree/InvenTree/permissions.py) and declare stock.view for role and OAuth scope checks. Retain the host defaults. The provider remains responsible for part access and location filtering.
 
 Responses use DRF rendering of baseline result dictionaries, with dates serialized as ISO strings in JSON. No model writes or input serializers are involved. The mocked tests exercise entry point loading via a package alias and inspect view configuration. They do not execute the host registry, authentication, permission checks, renderer or Django routing. Before deployment, pin a compatible host version and verify those behaviors and rate limits in a disposable installation. Patent specification and licensing review remain separate pending work.
+
+## Verify with read-only API requests
+
+Use an approved test part, an HTTPS installation root without a trailing slash and a token limited to read permissions. Keep the token in an environment variable; never place it in a command history, source file or distribution. All requests below are HTTP GET:
+
+```sh
+curl -sS -i -H "Authorization: Token $INVENTREE_TOKEN" -H 'Accept: application/json' \
+  "$INVENTREE_URL/api/"
+
+curl -sS -i -H "Authorization: Token $INVENTREE_TOKEN" -H 'Accept: application/json' \
+  "$INVENTREE_URL/api/part/42/"
+
+curl -sS -i -H "Authorization: Token $INVENTREE_TOKEN" -H 'Accept: application/json' \
+  "$INVENTREE_URL/plugin/asysia-inventory/parts/42/prediction/"
+
+curl -sS -i -H "Authorization: Token $INVENTREE_TOKEN" -H 'Accept: application/json' \
+  "$INVENTREE_URL/plugin/asysia-inventory/parts/42/projection/"
+```
+
+Expect HTTP 200 on the API root and part detail for an authorized user, and 200 on both plugin routes when the provider returns verified history, lead time and (for projection) a horizon. Successful plugin responses include `Cache-Control: private, no-store` and ISO date strings. Expected negative results are 401/403 without authorization or role scope, 404 for a denied or mismatched part, 422 for incomplete planning inputs and 503 when the snapshot provider is absent. A missing `ENABLE_PLUGINS_URL` global setting makes the plugin path return 404. Do not issue POST, PUT, PATCH or DELETE during beta verification; the offline tests assert those methods are rejected.
+
+The adapter example above reads only `/api/part/{pk}/` and `/api/part/`. The part serializer’s `in_stock` is the unfiltered aggregate used as `on_hand`; it does not prove location scope. Compare the read-only response with the provider’s authorized snapshot before relying on a calculation. Discard partial scans after any error and revoke the token if it is exposed.
 
 ## Historical demand from InvenTree 1.7.7
 
@@ -253,4 +340,4 @@ Each day processes opening stock, supplier receipts, backorder settlement, custo
 | delayed | predictive | 0.90 | 0.96 | 2 | 6.70 | 21.10 | 5 |
 | delayed | optimized | 0.90 | 0.96 | 2 | 6.70 | 21.10 | 5 |
 
-Cycle service is the share of simulated days with no unmet demand or carried backorders. Unit fill counts eventual service, including backorders settled by later receipts, so it can exceed cycle service. These are synthetic, seed-dependent results, not a performance guarantee. The working tree suite passed 153 offline tests with no Docker, database, network or ERP access.
+Cycle service is the share of simulated days with no unmet demand or carried backorders. Unit fill counts eventual service, including backorders settled by later receipts, so it can exceed cycle service. These are synthetic, seed-dependent results, not a performance guarantee. The working tree suite passed 159 offline tests with no Docker, database, network or ERP access.

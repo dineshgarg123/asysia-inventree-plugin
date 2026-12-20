@@ -5,8 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "asysia-inventree-plugin"
 version = "0.1.0.dev0"
-description = "Read-only conventional inventory predictions for InvenTree"
+description = "Read-only conventional and empirical inventory planning for InvenTree"
+readme = "README.md"
 requires-python = ">=3.10"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
 
 [project.entry-points.inventree_plugins]
 asysia_inventory = "asysia_inventree_plugin.asysia:AsysiaPlugin"

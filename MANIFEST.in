@@ -1,0 +1,17 @@
+include README.md
+include pyproject.toml
+recursive-include asysia_inventory *.py
+recursive-include optional_plugin *.py
+recursive-include tests *.py
+prune integration_test
+global-exclude .env
+global-exclude .env.*
+global-exclude *.pem
+global-exclude *.key
+global-exclude *.p12
+global-exclude *.pfx
+global-exclude *.db
+global-exclude *.sqlite
+global-exclude *.sqlite3
+global-exclude *credentials*
+global-exclude *secret*
