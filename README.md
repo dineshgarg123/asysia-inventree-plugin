@@ -4,6 +4,14 @@
 
 Compare two safety-stock estimates for a part and see when its projected balance first goes negative. ASYSIA reads the inventory and demand history that your site authorizes for the requesting user. It never changes stock, creates purchase orders or submits replenishment decisions.
 
+## Try the Public Beta
+
+Interested in testing ASYSIA with your InvenTree installation?
+
+Read the [Beta Testing Guide](docs/BETA_TESTING.md) for installation, configuration, API testing, and feedback instructions.
+
+**Version:** 0.1.0b1 · **Status:** Public Beta
+
 | GET route | What it returns |
 |---|---|
 | `/plugin/asysia-inventory/parts/{id}/prediction/` | Scoped stock, daily observations, conventional and empirical safety stock, confidence indicators, assumptions and balances |
